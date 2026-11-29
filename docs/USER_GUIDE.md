@@ -364,6 +364,7 @@ Services added after 1.0.0:
 - `firewalla_local.set_host_notify_when_next_offline`
 - `firewalla_local.set_host_dhcp_reservation`
 - `firewalla_local.set_host_membership`
+- `firewalla_local.set_host_monitoring`
 - `firewalla_local.get_speed_tests`
 - `firewalla_local.get_internet_quality`
 - `firewalla_local.get_live_throughput`
@@ -555,7 +556,7 @@ and UUID. You do not need a service call to read any of it.
 | WAN internet-quality sensors | ping target, sampled time, mean/max/median/min latency, packet loss, WAN identity |
 | Per-network binary sensor | kind, VLAN ID, ports, IPv4/IPv6 addresses and subnets, gateway, DNS, DHCP config, device count, mDNS/SSDP relay, Block ICMP, usage windows, and ranked `top_talkers` (top 5 by combined up/down traffic) |
 | Per-SSID and per-AP entities | band, encryption, WPA3, VLAN, interface, paused state; AP channels, LED, TX power, country, mesh mode, client count |
-| Watched-device binary sensor | IP, device group, network name, connection type, download and upload usage, last-active, and conditional Wi-Fi details (SSID, band, RSSI, AP) when wireless |
+| Watched-device binary sensor | IP, device group, network name, connection type, download and upload usage, last-active, the host's Monitoring setting, and conditional Wi-Fi details (SSID, band, RSSI, AP) when wireless |
 | Watched-user sensor | associated device group and names, device count, unique usage, per-app usage, derived last-active |
 | Alarm entities | active/archived/pending counts, per-category counts, and the latest alarm's type, device, message, time, and ID |
 
@@ -838,6 +839,11 @@ host identity.
   state
 - attributes include local IP address, host group, network name, connection
   type when available, upload and download totals, and last activity time
+- `monitoring` mirrors the host's Monitoring setting in the Firewalla app:
+  `true` when Firewalla applies rules to the host and tracks it, `false` when
+  monitoring is off. A host that has never had the setting changed reports
+  `true`, the Firewalla default. Standalone VPN peers report no value. Change it
+  with `firewalla_local.set_host_monitoring`
 - when the current switch topology places the host on an AP7 access point,
   the entity also exposes conditional WiFi attributes:
   - `topology_connection_type` — `wired` or `wireless`
@@ -1120,6 +1126,10 @@ records: identity, IP, device type, kind, group membership, and connectivity.
   system-status sensor, so the two never disagree
 - `group_name` is the key for rule lookup: pass it to
   `get_rules` as `applies_to` to find the rules that govern a host
+- `monitoring` is the host's Monitoring setting from the Firewalla app;
+  `false` means the box applies no rules to the host and does not track it. A
+  host that never had the setting changed reports `true`, and a standalone VPN
+  peer reports `null`
 
 Non-admin. For the full runtime inventory (admin-gated, much larger) use
 `get_runtime_inventory`.
@@ -1469,6 +1479,25 @@ it directly.
 
 - both services reuse the same host selectors as `wake_host`
 - set `enabled` to `true` or `false`
+- `refresh` defaults to `false`; pass `true` to poll the box first
+
+#### Set host monitoring
+
+Use `firewalla_local.set_host_monitoring` to turn one host's Monitoring
+setting on or off, the same toggle as in the Firewalla app. When monitoring is
+off, Firewalla stops applying rules to the host and stops tracking it.
+
+**Requires an administrator.** This action is registered as an admin-only
+service. Automations and scripts are unaffected — Home Assistant only enforces
+the check for calls made by a signed-in user, so a non-admin user cannot invoke
+it directly.
+
+- reuses the same host selectors as `wake_host`
+- set `enabled` to `true` or `false`
+- the response reports the write under `monitoring`, with the same shape the
+  notification toggles use under `notification`
+- the host's `monitoring` value on `get_hosts` and on its watched-device binary
+  sensor updates straight away, without waiting for the next poll
 - `refresh` defaults to `false`; pass `true` to poll the box first
 
 #### Set host DHCP reservation

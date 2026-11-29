@@ -1001,6 +1001,10 @@ class FirewallaHostRuntime:
     group_ids: tuple[str, ...] = ()
     user_ids: tuple[str, ...] = ()
     network_uuid: str | None = None
+    # The app's per-host Monitoring toggle (`policy.monitor`). False means the box
+    # stops applying rules to the host and stops tracking it. None when the record
+    # is not one the toggle addresses, such as a standalone VPN peer.
+    monitoring: bool | None = None
 
 
 @dataclass(slots=True, frozen=True)

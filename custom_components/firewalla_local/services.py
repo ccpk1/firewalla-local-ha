@@ -152,6 +152,7 @@ from .const import (
     SERVICE_SET_HOST_DHCP_RESERVATION,
     SERVICE_SET_HOST_DNS_HOSTNAME,
     SERVICE_SET_HOST_MEMBERSHIP,
+    SERVICE_SET_HOST_MONITORING,
     SERVICE_SET_HOST_NAME,
     SERVICE_SET_HOST_NOTIFY_WHEN_NEXT_OFFLINE,
     SERVICE_SET_HOST_NOTIFY_WHEN_NEXT_ONLINE,
@@ -218,6 +219,7 @@ from .const import (
     TRANS_KEY_EXCEPTION_SET_HOST_DHCP_RESERVATION_FAILED,
     TRANS_KEY_EXCEPTION_SET_HOST_DNS_HOSTNAME_FAILED,
     TRANS_KEY_EXCEPTION_SET_HOST_MEMBERSHIP_FAILED,
+    TRANS_KEY_EXCEPTION_SET_HOST_MONITORING_FAILED,
     TRANS_KEY_EXCEPTION_SET_HOST_NAME_FAILED,
     TRANS_KEY_EXCEPTION_SET_HOST_NOTIFY_FAILED,
     TRANS_KEY_EXCEPTION_SPEED_TEST_WAN_NAME_AMBIGUOUS,
@@ -680,6 +682,13 @@ SET_HOST_NOTIFY_WHEN_NEXT_ONLINE_SCHEMA = vol.Schema(
 )
 
 SET_HOST_NOTIFY_WHEN_NEXT_OFFLINE_SCHEMA = vol.Schema(
+    {
+        **_HOST_TARGET_SCHEMA_FIELDS,
+        vol.Required(SERVICE_FIELD_ENABLED): cv.boolean,
+    }
+)
+
+SET_HOST_MONITORING_SCHEMA = vol.Schema(
     {
         **_HOST_TARGET_SCHEMA_FIELDS,
         vol.Required(SERVICE_FIELD_ENABLED): cv.boolean,
@@ -5379,6 +5388,7 @@ async def _async_handle_get_hosts(call: ServiceCall) -> JsonObjectType:
             "stale": host.stale,
             "last_active_at": iso_instant(host.last_active),
             "last_active_at_timestamp": host.last_active,
+            "monitoring": host.monitoring,
             "vpn_client": (
                 {
                     "profile_id": host.vpn_client.profile_id,
@@ -5793,13 +5803,20 @@ async def _async_handle_set_host_membership(call: ServiceCall) -> JsonObjectType
     }
 
 
-async def _async_handle_set_host_notification(
+async def _async_handle_set_host_policy_toggle(
     call: ServiceCall,
     *,
     policy_key: str,
     setting_name: str,
+    result_key: str,
+    log_message: str,
+    translation_key: str,
 ) -> JsonObjectType:
-    """Set one host notification policy value on the resolved host."""
+    """Set one boolean host policy value on the resolved host.
+
+    Shared by the notification toggles and the monitoring toggle: each writes one
+    `{policy_key: enabled}` host policy and reports it under its own `result_key`.
+    """
     entry = _get_loaded_entry(
         call.hass,
         entry_id=call.data.get(SERVICE_FIELD_CONFIG_ENTRY_ID),
@@ -5832,8 +5849,8 @@ async def _async_handle_set_host_notification(
     except FirewallaApiError as err:
         _raise_runtime_service_error(
             err,
-            log_message="Failed to update host notification setting",
-            translation_key=TRANS_KEY_EXCEPTION_SET_HOST_NOTIFY_FAILED,
+            log_message=log_message,
+            translation_key=translation_key,
         )
 
     return {
@@ -5852,7 +5869,7 @@ async def _async_handle_set_host_notification(
             "host_name": call.data.get(SERVICE_FIELD_HOST_NAME),
             "refresh": refresh_requested,
         },
-        "notification": {
+        result_key: {
             "enabled": enabled,
             "name": setting_name,
             "policy_key": policy_key,
@@ -5870,10 +5887,13 @@ async def _async_handle_set_host_notify_when_next_online(
     call: ServiceCall,
 ) -> JsonObjectType:
     """Set the notify-when-next-online host notification policy."""
-    return await _async_handle_set_host_notification(
+    return await _async_handle_set_host_policy_toggle(
         call,
         policy_key="devicePresence",
         setting_name="notify_when_next_online",
+        result_key="notification",
+        log_message="Failed to update host notification setting",
+        translation_key=TRANS_KEY_EXCEPTION_SET_HOST_NOTIFY_FAILED,
     )
 
 
@@ -5881,10 +5901,32 @@ async def _async_handle_set_host_notify_when_next_offline(
     call: ServiceCall,
 ) -> JsonObjectType:
     """Set the notify-when-next-offline host notification policy."""
-    return await _async_handle_set_host_notification(
+    return await _async_handle_set_host_policy_toggle(
         call,
         policy_key="deviceOffline",
         setting_name="notify_when_next_offline",
+        result_key="notification",
+        log_message="Failed to update host notification setting",
+        translation_key=TRANS_KEY_EXCEPTION_SET_HOST_NOTIFY_FAILED,
+    )
+
+
+async def _async_handle_set_host_monitoring(
+    call: ServiceCall,
+) -> JsonObjectType:
+    """Set the app's Monitoring toggle on the resolved host.
+
+    Monitoring off means the box stops applying rules to the host and stops
+    tracking it. The host's current value is published as `monitoring` on
+    `get_hosts` and on the watched-device binary sensor.
+    """
+    return await _async_handle_set_host_policy_toggle(
+        call,
+        policy_key="monitor",
+        setting_name="monitoring",
+        result_key="monitoring",
+        log_message="Failed to update host monitoring setting",
+        translation_key=TRANS_KEY_EXCEPTION_SET_HOST_MONITORING_FAILED,
     )
 
 
@@ -7449,6 +7491,13 @@ _SERVICE_REGISTRATIONS: tuple[FirewallaServiceRegistration, ...] = (
         SERVICE_SET_HOST_NOTIFY_WHEN_NEXT_OFFLINE,
         _async_handle_set_host_notify_when_next_offline,
         SET_HOST_NOTIFY_WHEN_NEXT_OFFLINE_SCHEMA,
+        SupportsResponse.ONLY,
+        True,
+    ),
+    (
+        SERVICE_SET_HOST_MONITORING,
+        _async_handle_set_host_monitoring,
+        SET_HOST_MONITORING_SCHEMA,
         SupportsResponse.ONLY,
         True,
     ),

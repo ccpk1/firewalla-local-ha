@@ -880,6 +880,7 @@ async def test_get_runtime_snapshot_normalizes_host_inventory() -> None:
             upload_bytes=5678,
             stale=False,
             vpn_client=FirewallaHostVpnClient(profile_id="profile-1", state=True),
+            monitoring=True,
             group_ids=("10",),
         ),
         FirewallaHostRuntime(
@@ -896,8 +897,63 @@ async def test_get_runtime_snapshot_normalizes_host_inventory() -> None:
             upload_bytes=100,
             stale=False,
             vpn_client=None,
+            monitoring=True,
         ),
     )
+
+
+@pytest.mark.asyncio
+async def test_get_runtime_snapshot_reads_host_monitoring_policy() -> None:
+    """Test host normalization reads the per-host Monitoring toggle.
+
+    The app's Monitoring switch is the `monitor` host policy key. The box only
+    writes it once someone turns monitoring off, and its default is monitored, so
+    a host with no key — or no policy at all — is monitored. A standalone VPN peer
+    is not a host the toggle addresses, so it has no value rather than a guessed one.
+    """
+    async with ClientSession() as session:
+        client = FirewallaApiClient(
+            session=session,
+            host="192.168.200.1",
+            gid="gid-123",
+            eid="eid-123",
+            aid="aid-123",
+            symmetric_key=TEST_SYMMETRIC_KEY,
+            device_name="Home Assistant",
+        )
+        with patch.object(
+            client,
+            "_async_send_local_message",
+            AsyncMock(
+                return_value={
+                    "groupName": "Firewalla",
+                    "model": "gold",
+                    "cpuid": "serial-123",
+                    "longVersion": "1.0.0",
+                    "hosts": [
+                        {"mac": "AA:BB:CC:DD:EE:01", "policy": {"monitor": False}},
+                        {"mac": "AA:BB:CC:DD:EE:02", "policy": {"monitor": True}},
+                        {"mac": "AA:BB:CC:DD:EE:03", "policy": {"tags": ["10"]}},
+                        {"mac": "AA:BB:CC:DD:EE:04"},
+                        {"mac": "AA:BB:CC:DD:EE:05", "policy": {"monitor": "false"}},
+                    ],
+                    "wgPeers": [
+                        {"uid": "peer-1", "name": "Peer", "policy": {}},
+                    ],
+                    "policyRules": [],
+                }
+            ),
+        ):
+            snapshot = await client.async_get_runtime_snapshot()
+
+    assert {host.mac: host.monitoring for host in snapshot.hosts} == {
+        "AA:BB:CC:DD:EE:01": False,
+        "AA:BB:CC:DD:EE:02": True,
+        "AA:BB:CC:DD:EE:03": True,
+        "AA:BB:CC:DD:EE:04": True,
+        "AA:BB:CC:DD:EE:05": False,
+        "wg_peer:peer-1": None,
+    }
 
 
 @pytest.mark.asyncio
@@ -993,6 +1049,7 @@ async def test_get_runtime_snapshot_prefers_customized_dns_hostname() -> None:
             upload_bytes=5678,
             stale=False,
             vpn_client=None,
+            monitoring=True,
         ),
         FirewallaHostRuntime(
             mac="00:18:DD:05:5A:37",
@@ -1011,6 +1068,7 @@ async def test_get_runtime_snapshot_prefers_customized_dns_hostname() -> None:
             upload_bytes=100,
             stale=False,
             vpn_client=None,
+            monitoring=True,
         ),
     )
 
@@ -1090,6 +1148,7 @@ async def test_get_runtime_snapshot_prefers_name_over_bname() -> None:
             upload_bytes=None,
             stale=False,
             vpn_client=None,
+            monitoring=True,
         ),
     )
 
@@ -1321,6 +1380,7 @@ async def test_get_runtime_snapshot_derives_user_totals_and_group_links() -> Non
             upload_bytes=None,
             stale=None,
             vpn_client=None,
+            monitoring=True,
             group_ids=("11",),
         ),
     )

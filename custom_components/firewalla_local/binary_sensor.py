@@ -104,6 +104,7 @@ from .const import (
     ATTR_WATCHED_DEVICE_IP_ADDRESS,
     ATTR_WATCHED_DEVICE_LAST_ACTIVE,
     ATTR_WATCHED_DEVICE_LAST_ACTIVE_TIMESTAMP,
+    ATTR_WATCHED_DEVICE_MONITORING,
     ATTR_WATCHED_DEVICE_NETWORK_NAME,
     ATTR_WATCHED_DEVICE_TOPOLOGY_CONNECTION_TYPE,
     ATTR_WATCHED_DEVICE_UPLOAD_USAGE,
@@ -960,6 +961,9 @@ class FirewallaWatchedDeviceBinarySensor(FirewallaEntity, BinarySensorEntity):
             ),
             ATTR_WATCHED_DEVICE_LAST_ACTIVE_TIMESTAMP: (
                 host.last_active if host is not None else None
+            ),
+            ATTR_WATCHED_DEVICE_MONITORING: (
+                host.monitoring if host is not None else None
             ),
         }
         if topology_connection := self._get_topology_connection():

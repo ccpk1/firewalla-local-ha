@@ -24,6 +24,7 @@ from homeassistant.exceptions import (
     ServiceValidationError,
     Unauthorized,
 )
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.firewalla_local.api import FirewallaApiClient, FirewallaApiError
@@ -33,6 +34,7 @@ from custom_components.firewalla_local.const import (
     ALARM_STATUS_ACTIVE,
     ALARM_STATUS_ARCHIVED,
     ALARM_TARGET_ALARM_TYPE,
+    ATTR_WATCHED_DEVICE_MONITORING,
     CONF_AID,
     CONF_EID,
     CONF_GID,
@@ -42,6 +44,7 @@ from custom_components.firewalla_local.const import (
     CONF_SELECTED_RULE_IDS,
     CONF_SELECTED_RULE_TEMPLATES,
     CONF_SYMMETRIC_KEY,
+    CONF_WATCHED_DEVICES,
     DEFAULT_LLM_TOOL_MODE,
     DOMAIN,
     LLM_TOOL_MODE_READ_AND_CONTROL,
@@ -137,6 +140,7 @@ from custom_components.firewalla_local.const import (
     SERVICE_SET_HOST_DHCP_RESERVATION,
     SERVICE_SET_HOST_DNS_HOSTNAME,
     SERVICE_SET_HOST_MEMBERSHIP,
+    SERVICE_SET_HOST_MONITORING,
     SERVICE_SET_HOST_NAME,
     SERVICE_SET_HOST_NOTIFY_WHEN_NEXT_OFFLINE,
     SERVICE_SET_HOST_NOTIFY_WHEN_NEXT_ONLINE,
@@ -145,6 +149,7 @@ from custom_components.firewalla_local.const import (
     SERVICE_UNMUTE_ALARM,
     SERVICE_WAKE_HOST,
     TRANS_KEY_EXCEPTION_DELETE_HOST_CONFIRM_REQUIRED,
+    TRANS_KEY_EXCEPTION_SET_HOST_MONITORING_FAILED,
     TRANS_KEY_EXCEPTION_SPEED_TEST_WAN_NOT_FOUND,
     TRANS_KEY_EXCEPTION_TIME_USAGE_SCOPE_NOT_FOUND,
     TRANS_KEY_EXCEPTION_WAKE_HOST_FAILED,
@@ -3870,6 +3875,247 @@ async def test_set_host_notify_when_next_offline_resolves_host_name(
     }
 
 
+def _monitoring_entry(hass: HomeAssistant) -> MockConfigEntry:
+    """Add one config entry that watches the Plex Server host."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={CONF_WATCHED_DEVICES: ["00:AA:BB:CC:DD:26"]},
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+def _monitored_host_snapshot() -> FirewallaRuntimeSnapshot:
+    """Return the Wake-on-LAN snapshot with the Plex Server host monitored."""
+    snapshot = _wake_host_snapshot()
+    return replace(
+        snapshot,
+        hosts=tuple(
+            replace(host, monitoring=True) if host.mac == "00:AA:BB:CC:DD:26" else host
+            for host in snapshot.hosts
+        ),
+    )
+
+
+async def test_set_host_monitoring_returns_acknowledgement(
+    hass: HomeAssistant,
+) -> None:
+    """Test the monitoring toggle writes the `monitor` host policy key."""
+    entry = _monitoring_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_monitored_host_snapshot(),
+        ),
+        patch(
+            "custom_components.firewalla_local.managers.integration_manager.FirewallaIntegrationManager.async_set_host_policy",
+            new=AsyncMock(return_value={"ok": True}),
+        ) as mock_set_host_policy,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        response = await hass.services.async_call(
+            DOMAIN,
+            SERVICE_SET_HOST_MONITORING,
+            {
+                SERVICE_FIELD_CONFIG_ENTRY_ID: entry.entry_id,
+                SERVICE_FIELD_ENABLED: False,
+                SERVICE_FIELD_HOST_NAME: "Plex Server",
+                SERVICE_FIELD_REFRESH: False,
+            },
+            blocking=True,
+            return_response=True,
+        )
+
+    assert mock_set_host_policy.await_args is not None
+    assert mock_set_host_policy.await_args.args == (
+        "00:AA:BB:CC:DD:26",
+        {"monitor": False},
+    )
+    assert response is not None
+    assert response == {
+        "refreshed": False,
+        "target": {
+            "kind": "host",
+            "id": "00:AA:BB:CC:DD:26",
+            "name": "Plex Server",
+            "network_kind": None,
+        },
+        "query": {
+            "enabled": False,
+            "host_id": None,
+            "host_mac": None,
+            "host_name": "Plex Server",
+            "refresh": False,
+        },
+        "monitoring": {
+            "enabled": False,
+            "name": "monitoring",
+            "policy_key": "monitor",
+        },
+        "command": {
+            "item": "policy",
+            "target": "00:AA:BB:CC:DD:26",
+            "value": {"monitor": False},
+        },
+        "command_response": {"ok": True},
+    }
+
+
+async def test_set_host_monitoring_updates_entities_and_hosts_without_a_poll(
+    hass: HomeAssistant,
+) -> None:
+    """A monitoring write is visible on the watched-device sensor and `get_hosts`.
+
+    Patched at the client, not the manager, so the manager's optimistic update
+    runs: the next read has to agree with the write rather than waiting for the
+    next poll.
+    """
+    entry = _monitoring_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_monitored_host_snapshot(),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_set_host_policy",
+            new=AsyncMock(return_value={"ok": True}),
+        ) as mock_client_set_host_policy,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        entity_id = next(
+            registry_entry.entity_id
+            for registry_entry in er.async_get(hass).entities.values()
+            if registry_entry.domain == "binary_sensor"
+            and registry_entry.unique_id.endswith("_00:AA:BB:CC:DD:26_binary_sensor")
+        )
+        before_state = hass.states.get(entity_id)
+        assert before_state is not None
+        assert before_state.attributes[ATTR_WATCHED_DEVICE_MONITORING] is True
+
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_SET_HOST_MONITORING,
+            {
+                SERVICE_FIELD_CONFIG_ENTRY_ID: entry.entry_id,
+                SERVICE_FIELD_ENABLED: False,
+                SERVICE_FIELD_HOST_MAC: "00:AA:BB:CC:DD:26",
+                SERVICE_FIELD_REFRESH: False,
+            },
+            blocking=True,
+            return_response=True,
+        )
+        await hass.async_block_till_done()
+
+        hosts = await hass.services.async_call(
+            DOMAIN,
+            SERVICE_GET_HOSTS,
+            {
+                SERVICE_FIELD_CONFIG_ENTRY_ID: entry.entry_id,
+                SERVICE_FIELD_HOST_MAC: "00:AA:BB:CC:DD:26",
+                SERVICE_FIELD_REFRESH: False,
+            },
+            blocking=True,
+            return_response=True,
+        )
+
+    assert mock_client_set_host_policy.await_args is not None
+    assert mock_client_set_host_policy.await_args.args == (
+        "00:AA:BB:CC:DD:26",
+        {"monitor": False},
+    )
+    after_state = hass.states.get(entity_id)
+    assert after_state is not None
+    assert after_state.attributes[ATTR_WATCHED_DEVICE_MONITORING] is False
+    assert hosts is not None
+    assert [host["monitoring"] for host in hosts["hosts"]] == [False]
+
+
+def test_set_host_monitoring_is_registered_as_an_admin_action() -> None:
+    """The monitoring service is admin-gated and returns a response.
+
+    Turning monitoring off stops the box applying rules to the host, so the gate
+    matters more here than on the notification toggles it mirrors.
+    """
+    from custom_components.firewalla_local.services import _SERVICE_REGISTRATIONS
+
+    registrations = {
+        name: (response, admin)
+        for name, _handler, _schema, response, admin in _SERVICE_REGISTRATIONS
+    }
+
+    assert registrations[SERVICE_SET_HOST_MONITORING] == (
+        SupportsResponse.ONLY,
+        True,
+    )
+
+
+async def test_set_host_monitoring_raises_translated_runtime_error(
+    hass: HomeAssistant,
+) -> None:
+    """Test the monitoring toggle maps an API failure to its own translation key."""
+    entry = _monitoring_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_monitored_host_snapshot(),
+        ),
+        patch(
+            "custom_components.firewalla_local.managers.integration_manager.FirewallaIntegrationManager.async_set_host_policy",
+            new=AsyncMock(side_effect=FirewallaApiError("boom")),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        with pytest.raises(HomeAssistantError) as exc_info:
+            await hass.services.async_call(
+                DOMAIN,
+                SERVICE_SET_HOST_MONITORING,
+                {
+                    SERVICE_FIELD_CONFIG_ENTRY_ID: entry.entry_id,
+                    SERVICE_FIELD_ENABLED: True,
+                    SERVICE_FIELD_HOST_MAC: "00:AA:BB:CC:DD:26",
+                    SERVICE_FIELD_REFRESH: False,
+                },
+                blocking=True,
+                return_response=True,
+            )
+
+    assert exc_info.value.translation_domain == DOMAIN
+    assert (
+        exc_info.value.translation_key == TRANS_KEY_EXCEPTION_SET_HOST_MONITORING_FAILED
+    )
+
+
 async def test_set_host_name_returns_acknowledgement_for_host_mac(
     hass: HomeAssistant,
 ) -> None:
@@ -5415,6 +5661,7 @@ async def test_get_hosts_defaults_to_summary_detail(
                 "stale": False,
                 "last_active_at": None,
                 "last_active_at_timestamp": None,
+                "monitoring": None,
                 "vpn_client": None,
                 "ip_assignment_mode": "static",
                 "reserved_ipv4": "192.168.10.10",
@@ -5436,6 +5683,7 @@ async def test_get_hosts_defaults_to_summary_detail(
                 "stale": False,
                 "last_active_at": None,
                 "last_active_at_timestamp": None,
+                "monitoring": None,
                 "vpn_client": None,
                 "ip_assignment_mode": None,
                 "reserved_ipv4": None,
