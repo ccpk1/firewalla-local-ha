@@ -1001,6 +1001,16 @@ class FirewallaHostRuntime:
     group_ids: tuple[str, ...] = ()
     user_ids: tuple[str, ...] = ()
     network_uuid: str | None = None
+    # The app's per-host Monitoring toggle (`policy.monitor`). False means the box
+    # stops applying rules to the host and stops tracking it. None when the record
+    # is not one the toggle addresses, such as a standalone VPN peer.
+    monitoring: bool | None = None
+    # The app's per-host Emergency Access (`policy.acl` false). While it is on,
+    # the box applies none of the host's rules. `emergency_access_until` is the
+    # epoch second the box ends it on its own (`policy.aclTimer`), or None when it
+    # lasts until someone turns it off. None for a standalone VPN peer.
+    emergency_access: bool | None = None
+    emergency_access_until: int | None = None
 
 
 @dataclass(slots=True, frozen=True)

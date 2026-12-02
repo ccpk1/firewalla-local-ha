@@ -66,6 +66,7 @@ from custom_components.firewalla_local.const import (
     ATTR_WATCHED_DEVICE_IP_ADDRESS,
     ATTR_WATCHED_DEVICE_LAST_ACTIVE,
     ATTR_WATCHED_DEVICE_LAST_ACTIVE_TIMESTAMP,
+    ATTR_WATCHED_DEVICE_MONITORING,
     ATTR_WATCHED_DEVICE_NETWORK_NAME,
     ATTR_WATCHED_DEVICE_TOPOLOGY_CONNECTION_TYPE,
     ATTR_WATCHED_DEVICE_UPLOAD_USAGE,
@@ -230,6 +231,84 @@ async def test_watched_device_binary_sensor_exposes_state_and_attributes(
     assert ATTR_WATCHED_DEVICE_WIFI_BAND not in watched_state.attributes
     assert ATTR_WATCHED_DEVICE_WIFI_RSSI not in watched_state.attributes
     assert ATTR_WATCHED_DEVICE_WIFI_AP not in watched_state.attributes
+
+
+async def test_watched_device_binary_sensor_exposes_monitoring_attribute(
+    hass: HomeAssistant,
+) -> None:
+    """Test the watched-device sensor publishes the host's Monitoring toggle.
+
+    Monitoring off means the box stops applying rules to the host and stops
+    tracking it, so the attribute is the one place an automation can see that
+    the host has left the box's control.
+    """
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={CONF_WATCHED_DEVICES: ["AA:BB:CC:DD:EE:FF", "AA:BB:CC:DD:EE:01"]},
+    )
+    entry.add_to_hass(hass)
+
+    snapshot = _snapshot_with_hosts(
+        FirewallaHostRuntime(
+            mac="AA:BB:CC:DD:EE:FF",
+            host_name="Kaden Phone",
+            ip_address="192.168.200.25",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774287984.272,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+            monitoring=False,
+        ),
+        FirewallaHostRuntime(
+            mac="AA:BB:CC:DD:EE:01",
+            host_name="Kaden Laptop",
+            ip_address="192.168.200.26",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774287984.272,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+            monitoring=True,
+        ),
+    )
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    unmonitored_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_AA:BB:CC:DD:EE:FF_binary_sensor"
+    )
+    monitored_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_AA:BB:CC:DD:EE:01_binary_sensor"
+    )
+
+    assert unmonitored_state.attributes[ATTR_WATCHED_DEVICE_MONITORING] is False
+    assert monitored_state.attributes[ATTR_WATCHED_DEVICE_MONITORING] is True
 
 
 async def test_watched_device_group_attribute_shows_the_user_for_a_legacy_tag(
