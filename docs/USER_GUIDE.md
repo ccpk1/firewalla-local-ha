@@ -365,6 +365,7 @@ Services added after 1.0.0:
 - `firewalla_local.set_host_dhcp_reservation`
 - `firewalla_local.set_host_membership`
 - `firewalla_local.set_host_monitoring`
+- `firewalla_local.set_host_emergency_access`
 - `firewalla_local.get_speed_tests`
 - `firewalla_local.get_internet_quality`
 - `firewalla_local.get_live_throughput`
@@ -1130,6 +1131,9 @@ records: identity, IP, device type, kind, group membership, and connectivity.
   `false` means the box applies no rules to the host and does not track it. A
   host that never had the setting changed reports `true`, and a standalone VPN
   peer reports `null`
+- `emergency_access` is `true` while the host's Emergency Access is on (none of
+  its rules apply), and `emergency_access_until` is when the box turns it off by
+  itself, or `null` when it has no time limit
 
 Non-admin. For the full runtime inventory (admin-gated, much larger) use
 `get_runtime_inventory`.
@@ -1479,6 +1483,21 @@ it directly.
 
 - both services reuse the same host selectors as `wake_host`
 - set `enabled` to `true` or `false`
+- `refresh` defaults to `false`; pass `true` to poll the box first
+
+#### Set host emergency access
+
+Use `firewalla_local.set_host_emergency_access` to turn Emergency Access on or
+off for one host, the same as in the Firewalla app. While it is on, Firewalla
+applies none of the host's rules; monitoring carries on.
+
+**Requires an administrator**, like the other host policy actions.
+
+- reuses the same host selectors as `wake_host`
+- set `enabled` to `true` or `false`
+- `minutes` (1 to 1440, optional, with `enabled: true`): the box turns Emergency
+  Access off by itself when the time is up, even after a reboot. Leave it out for
+  no time limit. Turning it off clears any timer
 - `refresh` defaults to `false`; pass `true` to poll the box first
 
 #### Set host monitoring

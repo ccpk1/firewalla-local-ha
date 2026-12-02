@@ -108,6 +108,8 @@ ORPHAN_POLICY_RETAIN_UNAVAILABLE_UNTIL_DESELECTED: Final = (
 )
 _DEFAULT_BOX_NAME: Final = "Firewalla"
 _RAW_HOST_MONITOR_KEY: Final = "monitor"
+_RAW_HOST_ACL_KEY: Final = "acl"
+_RAW_HOST_ACL_TIMER_KEY: Final = "aclTimer"
 _RAW_MONTHLY_WAN_USAGE_KEY: Final = "monthlyDataUsageOnWans"
 _RAW_WAN_INTERFACE_NAME_KEY: Final = "wan_intf_name"
 _RAW_WAN_INTERFACE_UUID_KEY: Final = "wan_intf_uuid"
@@ -363,6 +365,24 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             self._apply_optimistic_host(
                 host_mac,
                 transform=lambda host: replace(host, monitoring=monitoring),
+            )
+        acl = policy_value.get(_RAW_HOST_ACL_KEY)
+        if isinstance(acl, bool):
+            # Emergency Access is carried on the snapshot too (acl false = on).
+            timer = policy_value.get(_RAW_HOST_ACL_TIMER_KEY)
+            until = (
+                int(timer["time"])
+                if not acl
+                and isinstance(timer, dict)
+                and timer.get("state") is True
+                and isinstance(timer.get("time"), int)
+                else None
+            )
+            self._apply_optimistic_host(
+                host_mac,
+                transform=lambda host: replace(
+                    host, emergency_access=not acl, emergency_access_until=until
+                ),
             )
         return result
 

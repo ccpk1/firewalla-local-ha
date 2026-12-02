@@ -99,6 +99,7 @@ from .const import (
     SERVICE_FIELD_INCLUDE_SYSTEM_MANAGED,
     SERVICE_FIELD_KIND,
     SERVICE_FIELD_LIMIT,
+    SERVICE_FIELD_MINUTES,
     SERVICE_FIELD_MODE,
     SERVICE_FIELD_NETWORK_NAME,
     SERVICE_FIELD_NETWORK_UUID,
@@ -151,6 +152,7 @@ from .const import (
     SERVICE_SET_HOST_DEVICE_TYPE,
     SERVICE_SET_HOST_DHCP_RESERVATION,
     SERVICE_SET_HOST_DNS_HOSTNAME,
+    SERVICE_SET_HOST_EMERGENCY_ACCESS,
     SERVICE_SET_HOST_MEMBERSHIP,
     SERVICE_SET_HOST_MONITORING,
     SERVICE_SET_HOST_NAME,
@@ -218,6 +220,7 @@ from .const import (
     TRANS_KEY_EXCEPTION_SET_HOST_DEVICE_TYPE_FAILED,
     TRANS_KEY_EXCEPTION_SET_HOST_DHCP_RESERVATION_FAILED,
     TRANS_KEY_EXCEPTION_SET_HOST_DNS_HOSTNAME_FAILED,
+    TRANS_KEY_EXCEPTION_SET_HOST_EMERGENCY_ACCESS_FAILED,
     TRANS_KEY_EXCEPTION_SET_HOST_MEMBERSHIP_FAILED,
     TRANS_KEY_EXCEPTION_SET_HOST_MONITORING_FAILED,
     TRANS_KEY_EXCEPTION_SET_HOST_NAME_FAILED,
@@ -692,6 +695,16 @@ SET_HOST_MONITORING_SCHEMA = vol.Schema(
     {
         **_HOST_TARGET_SCHEMA_FIELDS,
         vol.Required(SERVICE_FIELD_ENABLED): cv.boolean,
+    }
+)
+
+SET_HOST_EMERGENCY_ACCESS_SCHEMA = vol.Schema(
+    {
+        **_HOST_TARGET_SCHEMA_FIELDS,
+        vol.Required(SERVICE_FIELD_ENABLED): cv.boolean,
+        vol.Optional(SERVICE_FIELD_MINUTES): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=1440)
+        ),
     }
 )
 
@@ -5389,6 +5402,13 @@ async def _async_handle_get_hosts(call: ServiceCall) -> JsonObjectType:
             "last_active_at": iso_instant(host.last_active),
             "last_active_at_timestamp": host.last_active,
             "monitoring": host.monitoring,
+            "emergency_access": host.emergency_access,
+            "emergency_access_until": (
+                iso_instant(host.emergency_access_until)
+                if host.emergency_access_until
+                else None
+            ),
+            "emergency_access_until_timestamp": host.emergency_access_until,
             "vpn_client": (
                 {
                     "profile_id": host.vpn_client.profile_id,
@@ -5928,6 +5948,90 @@ async def _async_handle_set_host_monitoring(
         log_message="Failed to update host monitoring setting",
         translation_key=TRANS_KEY_EXCEPTION_SET_HOST_MONITORING_FAILED,
     )
+
+
+async def _async_handle_set_host_emergency_access(
+    call: ServiceCall,
+) -> JsonObjectType:
+    """Turn the app's Emergency Access on or off on the resolved host.
+
+    Emergency Access is `policy.acl: false`: the box stops applying the host's
+    rules. With `minutes`, it also writes `aclTimer`, and the box itself turns the
+    rules back on when the time is up, even across a reboot. Turning it off (or on
+    with no `minutes`) clears any timer.
+    """
+    entry = _get_loaded_entry(
+        call.hass,
+        entry_id=call.data.get(SERVICE_FIELD_CONFIG_ENTRY_ID),
+        entry_name=call.data.get(SERVICE_FIELD_CONFIG_ENTRY_NAME),
+    )
+
+    refresh_requested = cast(bool, call.data[SERVICE_FIELD_REFRESH])
+    if refresh_requested:
+        await _async_refresh_runtime_state(entry)
+
+    host = await _async_resolve_requested_host(
+        entry,
+        host_id=cast(str | None, call.data.get(SERVICE_FIELD_HOST_ID)),
+        host_mac=cast(str | None, call.data.get(SERVICE_FIELD_HOST_MAC)),
+        host_name=cast(str | None, call.data.get(SERVICE_FIELD_HOST_NAME)),
+        required=True,
+    )
+    assert host is not None
+
+    enabled = cast(bool, call.data[SERVICE_FIELD_ENABLED])
+    minutes = cast(int | None, call.data.get(SERVICE_FIELD_MINUTES))
+    until = (
+        int(dt_util.utcnow().timestamp()) + minutes * 60
+        if enabled and minutes
+        else None
+    )
+    policy_value: dict[str, object] = {
+        "acl": not enabled,
+        "aclTimer": {"state": True, "time": until} if until else {},
+    }
+
+    try:
+        command_response = (
+            await entry.runtime_data.integration_manager.async_set_host_policy(
+                host.mac, policy_value
+            )
+        )
+    except FirewallaApiError as err:
+        _raise_runtime_service_error(
+            err,
+            log_message="Failed to update host emergency access",
+            translation_key=TRANS_KEY_EXCEPTION_SET_HOST_EMERGENCY_ACCESS_FAILED,
+        )
+
+    return {
+        "refreshed": refresh_requested,
+        "target": _serialize_report_target(
+            FirewallaReportTarget(
+                kind=TARGET_KIND_HOST,
+                id=host.mac,
+                name=host.host_name,
+            )
+        ),
+        "query": {
+            "enabled": enabled,
+            "minutes": minutes,
+            "host_id": call.data.get(SERVICE_FIELD_HOST_ID),
+            "host_mac": call.data.get(SERVICE_FIELD_HOST_MAC),
+            "host_name": call.data.get(SERVICE_FIELD_HOST_NAME),
+            "refresh": refresh_requested,
+        },
+        "emergency_access": {
+            "enabled": enabled,
+            "until": iso_instant(until) if until else None,
+        },
+        "command": {
+            "item": "policy",
+            "target": host.mac,
+            "value": cast(JsonObjectType, policy_value),
+        },
+        "command_response": cast(JsonObjectType, command_response),
+    }
 
 
 async def _async_handle_set_host_name(
@@ -7498,6 +7602,13 @@ _SERVICE_REGISTRATIONS: tuple[FirewallaServiceRegistration, ...] = (
         SERVICE_SET_HOST_MONITORING,
         _async_handle_set_host_monitoring,
         SET_HOST_MONITORING_SCHEMA,
+        SupportsResponse.ONLY,
+        True,
+    ),
+    (
+        SERVICE_SET_HOST_EMERGENCY_ACCESS,
+        _async_handle_set_host_emergency_access,
+        SET_HOST_EMERGENCY_ACCESS_SCHEMA,
         SupportsResponse.ONLY,
         True,
     ),

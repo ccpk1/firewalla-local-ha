@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
+import voluptuous as vol
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import Context, HomeAssistant, SupportsResponse
 from homeassistant.exceptions import (
@@ -90,6 +91,7 @@ from custom_components.firewalla_local.const import (
     SERVICE_FIELD_INCLUDE_SYSTEM_MANAGED,
     SERVICE_FIELD_KIND,
     SERVICE_FIELD_LIMIT,
+    SERVICE_FIELD_MINUTES,
     SERVICE_FIELD_MODE,
     SERVICE_FIELD_NETWORK_NAME,
     SERVICE_FIELD_NETWORK_UUID,
@@ -139,6 +141,7 @@ from custom_components.firewalla_local.const import (
     SERVICE_SET_HOST_DEVICE_TYPE,
     SERVICE_SET_HOST_DHCP_RESERVATION,
     SERVICE_SET_HOST_DNS_HOSTNAME,
+    SERVICE_SET_HOST_EMERGENCY_ACCESS,
     SERVICE_SET_HOST_MEMBERSHIP,
     SERVICE_SET_HOST_MONITORING,
     SERVICE_SET_HOST_NAME,
@@ -149,6 +152,7 @@ from custom_components.firewalla_local.const import (
     SERVICE_UNMUTE_ALARM,
     SERVICE_WAKE_HOST,
     TRANS_KEY_EXCEPTION_DELETE_HOST_CONFIRM_REQUIRED,
+    TRANS_KEY_EXCEPTION_SET_HOST_EMERGENCY_ACCESS_FAILED,
     TRANS_KEY_EXCEPTION_SET_HOST_MONITORING_FAILED,
     TRANS_KEY_EXCEPTION_SPEED_TEST_WAN_NOT_FOUND,
     TRANS_KEY_EXCEPTION_TIME_USAGE_SCOPE_NOT_FOUND,
@@ -5662,6 +5666,9 @@ async def test_get_hosts_defaults_to_summary_detail(
                 "last_active_at": None,
                 "last_active_at_timestamp": None,
                 "monitoring": None,
+                "emergency_access": None,
+                "emergency_access_until": None,
+                "emergency_access_until_timestamp": None,
                 "vpn_client": None,
                 "ip_assignment_mode": "static",
                 "reserved_ipv4": "192.168.10.10",
@@ -5684,6 +5691,9 @@ async def test_get_hosts_defaults_to_summary_detail(
                 "last_active_at": None,
                 "last_active_at_timestamp": None,
                 "monitoring": None,
+                "emergency_access": None,
+                "emergency_access_until": None,
+                "emergency_access_until_timestamp": None,
                 "vpn_client": None,
                 "ip_assignment_mode": None,
                 "reserved_ipv4": None,
@@ -11451,3 +11461,212 @@ async def test_vpn_peers_are_measured_against_the_whole_inventory(
     # peer-derived reference produced.
     assert peers is not None
     assert [host["online"] for host in peers["hosts"]] == [False, False]
+
+
+def _emergency_access_patches(set_host_policy: AsyncMock, *, at_client: bool = False):
+    """Patch the box read and the host policy write for the emergency access tests."""
+    target = (
+        "custom_components.firewalla_local.api.client."
+        "FirewallaApiClient.async_set_host_policy"
+        if at_client
+        else "custom_components.firewalla_local.managers.integration_manager."
+        "FirewallaIntegrationManager.async_set_host_policy"
+    )
+    return (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_monitored_host_snapshot(),
+        ),
+        patch(target, new=set_host_policy),
+    )
+
+
+async def _call_emergency_access(
+    hass: HomeAssistant, entry: MockConfigEntry, **fields: object
+) -> dict[str, object] | None:
+    return await hass.services.async_call(
+        DOMAIN,
+        SERVICE_SET_HOST_EMERGENCY_ACCESS,
+        {
+            SERVICE_FIELD_CONFIG_ENTRY_ID: entry.entry_id,
+            SERVICE_FIELD_HOST_MAC: "00:AA:BB:CC:DD:26",
+            SERVICE_FIELD_REFRESH: False,
+            **fields,
+        },
+        blocking=True,
+        return_response=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("fields", "policy", "until"),
+    [
+        (
+            {SERVICE_FIELD_ENABLED: True, SERVICE_FIELD_MINUTES: 30},
+            {"acl": False, "aclTimer": {"state": True, "time": 1796188308 + 1800}},
+            "2026-12-02T05:41:48+00:00",
+        ),
+        (
+            {SERVICE_FIELD_ENABLED: True},
+            {"acl": False, "aclTimer": {}},
+            None,
+        ),
+        (
+            {SERVICE_FIELD_ENABLED: False, SERVICE_FIELD_MINUTES: 30},
+            {"acl": True, "aclTimer": {}},
+            None,
+        ),
+    ],
+    ids=["timed", "no_time_limit", "off_clears_timer"],
+)
+async def test_set_host_emergency_access_writes_acl_and_timer(
+    hass: HomeAssistant,
+    fields: dict[str, object],
+    policy: dict[str, object],
+    until: str | None,
+) -> None:
+    """Emergency Access is `acl: false`; a timed one adds the box's `aclTimer`.
+
+    The box runs the timer itself, so the end time is written as an epoch second
+    from now. Turning it off writes `acl: true` and an empty timer, which clears
+    any timer still pending on the box.
+    """
+    entry = _monitoring_entry(hass)
+    set_host_policy = AsyncMock(return_value={"ok": True})
+    box, snapshot, write = _emergency_access_patches(set_host_policy)
+
+    with (
+        box,
+        snapshot,
+        write,
+        patch(
+            "custom_components.firewalla_local.services.dt_util.utcnow",
+            return_value=datetime.fromtimestamp(1796188308, tz=UTC),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        response = await _call_emergency_access(hass, entry, **fields)
+
+    assert set_host_policy.await_args is not None
+    assert set_host_policy.await_args.args == ("00:AA:BB:CC:DD:26", policy)
+    assert response is not None
+    assert response["emergency_access"] == {
+        "enabled": fields[SERVICE_FIELD_ENABLED],
+        "until": until,
+    }
+    assert response["command"] == {
+        "item": "policy",
+        "target": "00:AA:BB:CC:DD:26",
+        "value": policy,
+    }
+
+
+async def test_set_host_emergency_access_shows_on_get_hosts_without_a_poll(
+    hass: HomeAssistant,
+) -> None:
+    """A write lands on the snapshot, so `get_hosts` agrees before the next poll."""
+    entry = _monitoring_entry(hass)
+    set_host_policy = AsyncMock(return_value={"ok": True})
+    box, snapshot, write = _emergency_access_patches(set_host_policy, at_client=True)
+
+    async def hosts() -> list[tuple[object, object]]:
+        result = await hass.services.async_call(
+            DOMAIN,
+            SERVICE_GET_HOSTS,
+            {
+                SERVICE_FIELD_CONFIG_ENTRY_ID: entry.entry_id,
+                SERVICE_FIELD_HOST_MAC: "00:AA:BB:CC:DD:26",
+                SERVICE_FIELD_REFRESH: False,
+            },
+            blocking=True,
+            return_response=True,
+        )
+        assert result is not None
+        return [
+            (host["emergency_access"], host["emergency_access_until"])
+            for host in cast(list[dict[str, object]], result["hosts"])
+        ]
+
+    with (
+        box,
+        snapshot,
+        write,
+        patch(
+            "custom_components.firewalla_local.services.dt_util.utcnow",
+            return_value=datetime.fromtimestamp(1796188308, tz=UTC),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert await hosts() == [(None, None)]
+
+        await _call_emergency_access(
+            hass, entry, **{SERVICE_FIELD_ENABLED: True, SERVICE_FIELD_MINUTES: 30}
+        )
+        assert await hosts() == [(True, "2026-12-02T05:41:48+00:00")]
+
+        await _call_emergency_access(hass, entry, **{SERVICE_FIELD_ENABLED: False})
+        assert await hosts() == [(False, None)]
+
+
+def test_set_host_emergency_access_is_registered_as_an_admin_action() -> None:
+    """Emergency Access turns off a host's rules, so it is admin-gated."""
+    from custom_components.firewalla_local.services import _SERVICE_REGISTRATIONS
+
+    registrations = {
+        name: (response, admin)
+        for name, _handler, _schema, response, admin in _SERVICE_REGISTRATIONS
+    }
+
+    assert registrations[SERVICE_SET_HOST_EMERGENCY_ACCESS] == (
+        SupportsResponse.ONLY,
+        True,
+    )
+
+
+@pytest.mark.parametrize("minutes", [0, 1441])
+async def test_set_host_emergency_access_rejects_out_of_range_minutes(
+    hass: HomeAssistant, minutes: int
+) -> None:
+    """Minutes run from 1 to 1440 (a day); anything else never reaches the box."""
+    entry = _monitoring_entry(hass)
+    set_host_policy = AsyncMock(return_value={"ok": True})
+    box, snapshot, write = _emergency_access_patches(set_host_policy)
+
+    with box, snapshot, write:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        with pytest.raises(vol.Invalid):
+            await _call_emergency_access(
+                hass,
+                entry,
+                **{SERVICE_FIELD_ENABLED: True, SERVICE_FIELD_MINUTES: minutes},
+            )
+
+    set_host_policy.assert_not_awaited()
+
+
+async def test_set_host_emergency_access_raises_translated_runtime_error(
+    hass: HomeAssistant,
+) -> None:
+    """An API failure maps to the action's own translation key."""
+    entry = _monitoring_entry(hass)
+    box, snapshot, write = _emergency_access_patches(
+        AsyncMock(side_effect=FirewallaApiError("boom"))
+    )
+
+    with box, snapshot, write:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        with pytest.raises(HomeAssistantError) as exc_info:
+            await _call_emergency_access(hass, entry, **{SERVICE_FIELD_ENABLED: True})
+
+    assert (
+        exc_info.value.translation_key
+        == TRANS_KEY_EXCEPTION_SET_HOST_EMERGENCY_ACCESS_FAILED
+    )
