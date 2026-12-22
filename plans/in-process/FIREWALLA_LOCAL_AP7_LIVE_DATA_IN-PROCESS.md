@@ -102,6 +102,7 @@ Per AP device (`<ap>` = the AP's device; `<b>` = each present band, from 2g, 5g,
 - New binary sensor: `Health` (problem).
 - AP status entity, new attributes only: `channel_6g`, `tx_power_2g/5g/6g`,
   `channel_width_2g/5g/6g`, `firmware_version`, `backhaul_state`, `healthy_since`,
+  `healthy_since_timestamp` (epoch pair, repo convention in `utils/values.py`; added after CP1),
   `upstream_rssi`, `upstream_rx_rate`, `upstream_tx_rate`. Existing attribute changes: `client_count`
   now filled from `staInfo` when `switchTopology` is absent. No attribute removed or renamed.
 
@@ -158,6 +159,14 @@ T3. AP sensors and Health binary sensor. `sensor.py`, `binary_sensor.py`, `const
     translation keys, AP `device_info` exactly like `FirewallaAccessPointStatusBinarySensor`).
   - Unavailable when the AP or its live data is missing, `None` for a missing single value.
   - Categories and defaults per D9; bands per D7.
+  - CP1 review carry-overs (do these first, same commit):
+    - `_build_ap_client_counts` and `get_ap_band_client_count`: when `staInfo` exists but no
+      `assetUID` matched any AP (`self._sta_client_counts_by_ap` empty), return no counts (None),
+      not 0, so an unmatched U1 can't record a false 0. Keep 0 for APs once at least one match exists.
+      Add a test: `staInfo` whose `assetUID` matches nothing gives `client_count` None.
+    - Delete the dead `_parse_access_points` in `wireless_manager.py`.
+    - Add `healthy_since_timestamp` (epoch) next to `healthy_since` on the AP status entity,
+      with its translation entry.
   - Commit: one.
 T4. Per-SSID sensors. `sensor.py`, `const.py`, `translations/en.json`. Per D10. Commit: one.
 T5. Watched-device Wi-Fi fallback. `binary_sensor.py` (`_get_topology_connection` area),
@@ -194,6 +203,15 @@ T7 (after CP2 approval, coordinator with user OK). Bump `manifest.json` to `2.5.
   files at the archive root).
 - Upstream may later ship its own fix for #73; when syncing, expect conflicts in
   `wireless_manager.py`.
+
+## Review log
+
+- CP1 (597e8a1, 189c5bb): pre-review Sonnet PASS; review by Opus (Codex out of credits) APPROVED
+  Dec 22. Decisions: upstream lists stay `[]` when wired (None = data missing). Notes kept as
+  follow-ups: duplicate host MAC dedupe, stale `staInfo.ts`, `_as_number_tuple` alignment.
+- Known: 2 `test_release_packaging.py` failures since the fork's 2.5.5.1 bump (pyproject 2.5.5;
+  4-part version is not plain semver). T7 must pick a plain semver fork version and bump
+  `pyproject.toml` to match (user decision pending).
 
 ## Done
 
