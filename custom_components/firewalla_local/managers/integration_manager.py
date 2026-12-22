@@ -2751,15 +2751,35 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             entity_registry.async_remove(entity_entry.entity_id)
 
     async def async_reconcile_ap_entities(self, asset_ids: tuple[str, ...]) -> None:
-        """Remove stale access-point registry entries when APs disappear."""
+        """Remove stale access-point registry entries and non-AP dead sensors."""
         entity_registry = er.async_get(self.coordinator.hass)
+        wireless_manager = self.coordinator.wireless_manager
+        ap_asset_ids: list[str] = []
+        status_only_asset_ids: list[str] = []
+        for asset_id in asset_ids:
+            if (
+                wireless_manager is not None
+                and wireless_manager.get_access_point(asset_id) is not None
+                and not wireless_manager.is_access_point(asset_id)
+            ):
+                status_only_asset_ids.append(asset_id)
+            else:
+                ap_asset_ids.append(asset_id)
+
         expected_prefixes = tuple(
             self.build_entity_unique_id(
                 object_id=f"ap_{asset_id}",
                 suffix="",
             )
-            for asset_id in asset_ids
+            for asset_id in ap_asset_ids
         )
+        expected_status_unique_ids = {
+            self.build_entity_unique_id(
+                object_id=f"ap_{asset_id}_system_status",
+                suffix=ENTITY_SUFFIX_BINARY_SENSOR,
+            )
+            for asset_id in status_only_asset_ids
+        }
 
         for entity_entry in er.async_entries_for_config_entry(
             entity_registry,
@@ -2769,7 +2789,11 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 continue
             if "_ap_" not in entity_entry.unique_id:
                 continue
-            if entity_entry.unique_id.startswith(expected_prefixes):
+            if expected_prefixes and entity_entry.unique_id.startswith(
+                expected_prefixes
+            ):
+                continue
+            if entity_entry.unique_id in expected_status_unique_ids:
                 continue
 
             entity_registry.async_remove(entity_entry.entity_id)

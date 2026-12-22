@@ -576,3 +576,60 @@ def test_unmatched_stainfo_asset_uid_returns_none_not_zero() -> None:
     assert ap2.client_count == 0
     assert manager.get_ap_band_client_count("ap-1", "5g") == 1
     assert manager.get_ap_band_client_count("ap-2", "5g") == 0
+
+
+def test_is_access_point_rules() -> None:
+    """Test D2 access-point classification by model and live data, never name."""
+    manager = _make_manager()
+    payload: dict[str, object] = {
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    # AP model, even if named "Core Switch" and without live data.
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-F",
+                        "sysConfig": {"name": "Core Switch"},
+                    },
+                    # Switch model, even if named "Hall AP" and even if live existed.
+                    "02:00:00:00:02:01": {
+                        "model": "fwsw-B",
+                        "sysConfig": {"name": "Hall AP"},
+                    },
+                    # Model-less with live data -> AP.
+                    "02:00:00:00:03:01": {
+                        "sysConfig": {"name": "Unknown With Live"},
+                    },
+                    # Model-less without live data -> not AP.
+                    "02:00:00:00:04:01": {
+                        "sysConfig": {"name": "Unknown Offline"},
+                    },
+                    # Unrecognized model without live data -> not AP.
+                    "02:00:00:00:05:01": {
+                        "model": "custom-other",
+                        "sysConfig": {"name": "Other Offline"},
+                    },
+                }
+            }
+        },
+        "assets": {
+            "02:00:00:00:02:01": {"cpu": 12.0},
+            "02:00:00:00:03:01": {"healthy": "Healthy"},
+        },
+    }
+
+    manager.handle_refresh(payload)
+
+    assert manager.is_access_point("02:00:00:00:01:01") is True
+    assert manager.is_access_point("02:00:00:00:02:01") is False
+    assert manager.is_access_point("02:00:00:00:03:01") is True
+    assert manager.is_access_point("02:00:00:00:04:01") is False
+    assert manager.is_access_point("02:00:00:00:05:01") is False
+    assert manager.is_access_point("02:00:00:00:99:99") is False
+
+    ap_fwap = manager.get_access_point("02:00:00:00:01:01")
+    ap_fwsw = manager.get_access_point("02:00:00:00:02:01")
+    ap_none = manager.get_access_point("02:00:00:00:04:01")
+    assert ap_fwap is not None and ap_fwap.is_access_point(has_live=False) is True
+    assert ap_fwsw is not None and ap_fwsw.is_access_point(has_live=True) is False
+    assert ap_none is not None and ap_none.is_access_point(has_live=True) is True
+    assert ap_none is not None and ap_none.is_access_point(has_live=False) is False

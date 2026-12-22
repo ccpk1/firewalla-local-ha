@@ -237,6 +237,17 @@ class FirewallaAccessPoint:
         self.disable_acl = disable_acl
         self.client_count = client_count
 
+    def is_access_point(self, *, has_live: bool = False) -> bool:
+        """Return whether this asset is a Wi-Fi access point (not a switch)."""
+        model = _as_str(self.model)
+        if model is not None:
+            normalized = model.lower()
+            if normalized.startswith("fwap"):
+                return True
+            if normalized.startswith("fwsw"):
+                return False
+        return has_live
+
 
 @dataclass(slots=True, frozen=True)
 class FirewallaAccessPointLive:
@@ -443,6 +454,15 @@ class FirewallaWirelessManager(FirewallaBaseManager):
     def get_access_point_live(self, asset_id: str) -> FirewallaAccessPointLive | None:
         """Return the live AP7 view for one access point."""
         return self._access_points_live.get(asset_id)
+
+    def is_access_point(self, asset_id: str) -> bool:
+        """Return whether a configured asset should receive AP-only entities."""
+        ap = self.get_access_point(asset_id)
+        if ap is None:
+            return False
+        return ap.is_access_point(
+            has_live=self.get_access_point_live(asset_id) is not None
+        )
 
     def get_sta_connections(self) -> tuple[FirewallaStaConnection, ...]:
         """Return per-host Wi-Fi connection views parsed from hosts[].staInfo."""

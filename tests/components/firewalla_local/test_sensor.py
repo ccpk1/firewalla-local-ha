@@ -1794,3 +1794,127 @@ async def test_ssid_sensors_disabled_by_default_summed_and_reconciled(
     assert registry.async_get(clients_entry.entity_id) is None
     assert registry.async_get(tx_entry.entity_id) is None
     assert registry.async_get(rx_entry.entity_id) is None
+
+
+async def test_ap_sensors_skip_switches_and_reconcile_stale_switch_entities(
+    hass: HomeAssistant,
+) -> None:
+    """Test AP + switches only create AP sensors for APs and clean switch sensors."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    # Pre-populate registry with stale 2.6.0 switch AP-only sensors and status.
+    registry = er.async_get(hass)
+    stale_switch_sensor = registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{entry.entry_id}_ap_02:00:00:00:02:01_cpu_usage_sensor",
+        config_entry=entry,
+    )
+    stale_switch_clients = registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{entry.entry_id}_ap_02:00:00:00:02:01_clients_sensor",
+        config_entry=entry,
+    )
+    kept_switch_status = registry.async_get_or_create(
+        "binary_sensor",
+        DOMAIN,
+        f"{entry.entry_id}_ap_02:00:00:00:02:01_system_status_binary_sensor",
+        config_entry=entry,
+    )
+
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-F",
+                        "sysConfig": {"name": "Lab AP"},
+                    },
+                    "02:00:00:00:02:01": {
+                        "model": "fwsw-B",
+                        "sysConfig": {"name": "Core Switch"},
+                    },
+                    "02:00:00:00:03:01": {
+                        "model": "fwsw-B",
+                        "sysConfig": {"name": "Desk Switch"},
+                    },
+                    "02:00:00:00:04:01": {
+                        "sysConfig": {"name": "Modelless Live"},
+                    },
+                    "02:00:00:00:05:01": {
+                        "sysConfig": {"name": "Modelless Offline"},
+                    },
+                }
+            }
+        },
+        "assets": {
+            "02:00:00:00:01:01": {
+                "cpu": 12.5,
+                "wifis": {"wifi0": {"band": "5g", "temp": 41}},
+            },
+            # Even if a switch has a live entry, D2 still excludes it.
+            "02:00:00:00:03:01": {
+                "cpu": 9.0,
+                "wifis": {"wifi0": {"band": "5g", "temp": 35}},
+            },
+            "02:00:00:00:04:01": {
+                "cpu": 21.0,
+            },
+        },
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    # Stale switch AP-only sensors were removed during setup reconcile; status stayed.
+    assert registry.async_get(stale_switch_sensor.entity_id) is None
+    assert registry.async_get(stale_switch_clients.entity_id) is None
+    assert registry.async_get(kept_switch_status.entity_id) is not None
+
+    # AP (fwap-F) and model-less-with-live got AP sensors.
+    ap_sensor_uids = {
+        e.unique_id
+        for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if e.domain == "sensor" and "_ap_" in e.unique_id
+    }
+    assert f"{entry.entry_id}_ap_02:00:00:00:01:01_clients_sensor" in ap_sensor_uids
+    assert f"{entry.entry_id}_ap_02:00:00:00:01:01_cpu_usage_sensor" in ap_sensor_uids
+    assert f"{entry.entry_id}_ap_02:00:00:00:04:01_clients_sensor" in ap_sensor_uids
+    assert f"{entry.entry_id}_ap_02:00:00:00:04:01_cpu_usage_sensor" in ap_sensor_uids
+
+    # Switches (fwsw-B) and model-less-without-live got NO AP sensors.
+    for non_ap_id in (
+        "02:00:00:00:02:01",
+        "02:00:00:00:03:01",
+        "02:00:00:00:05:01",
+    ):
+        assert not any(
+            uid.startswith(f"{entry.entry_id}_ap_{non_ap_id}_")
+            for uid in ap_sensor_uids
+        )

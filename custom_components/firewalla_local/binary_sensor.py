@@ -213,13 +213,13 @@ async def async_setup_entry(
         ]
 
     ap_entities: list[BinarySensorEntity] = []
-    for ap in entry.runtime_data.wireless_manager.get_access_points():
-        ap_entities.extend(
-            (
-                FirewallaAccessPointStatusBinarySensor(entry, ap.asset_id),
-                FirewallaAccessPointHealthBinarySensor(entry, ap.asset_id),
+    wireless_manager = entry.runtime_data.wireless_manager
+    for ap in wireless_manager.get_access_points():
+        ap_entities.append(FirewallaAccessPointStatusBinarySensor(entry, ap.asset_id))
+        if wireless_manager.is_access_point(ap.asset_id):
+            ap_entities.append(
+                FirewallaAccessPointHealthBinarySensor(entry, ap.asset_id)
             )
-        )
 
     async_add_entities(
         [

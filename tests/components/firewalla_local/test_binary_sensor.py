@@ -2650,3 +2650,130 @@ async def test_ap_health_binary_sensor_states_and_reconcile(
     assert registry.async_get("binary_sensor.healthy_ap_health") is not None
     assert registry.async_get("binary_sensor.degraded_ap_ap_status") is None
     assert registry.async_get("binary_sensor.degraded_ap_health") is None
+
+
+async def test_ap_health_binary_sensor_skips_switches_keeps_status_and_reconciles(
+    hass: HomeAssistant,
+) -> None:
+    """Test switches keep AP status, get no Health, and stale Health is pruned."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    registry = er.async_get(hass)
+    stale_switch_health = registry.async_get_or_create(
+        "binary_sensor",
+        DOMAIN,
+        f"{entry.entry_id}_ap_02:00:00:00:02:01_health_binary_sensor",
+        config_entry=entry,
+    )
+
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-F",
+                        "sysConfig": {"name": "Lab AP"},
+                    },
+                    "02:00:00:00:02:01": {
+                        "model": "fwsw-B",
+                        "sysConfig": {"name": "Core Switch"},
+                    },
+                    "02:00:00:00:03:01": {
+                        "model": "fwsw-B",
+                        "sysConfig": {"name": "Desk Switch"},
+                    },
+                    "02:00:00:00:04:01": {
+                        "sysConfig": {"name": "Modelless Live"},
+                    },
+                    "02:00:00:00:05:01": {
+                        "sysConfig": {"name": "Modelless Offline"},
+                    },
+                }
+            }
+        },
+        "assets": {
+            "02:00:00:00:01:01": {"healthy": "Healthy"},
+            "02:00:00:00:04:01": {"healthy": "Healthy"},
+        },
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    # Stale switch Health entity removed during setup reconcile.
+    assert registry.async_get(stale_switch_health.entity_id) is None
+
+    ap_uids = {
+        e.unique_id
+        for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if e.domain == "binary_sensor" and "_ap_" in e.unique_id
+    }
+    # Every asset keeps system_status.
+    for asset_id in (
+        "02:00:00:00:01:01",
+        "02:00:00:00:02:01",
+        "02:00:00:00:03:01",
+        "02:00:00:00:04:01",
+        "02:00:00:00:05:01",
+    ):
+        assert f"{entry.entry_id}_ap_{asset_id}_system_status_binary_sensor" in ap_uids
+
+    # Only AP and model-less-with-live get health.
+    assert f"{entry.entry_id}_ap_02:00:00:00:01:01_health_binary_sensor" in ap_uids
+    assert f"{entry.entry_id}_ap_02:00:00:00:04:01_health_binary_sensor" in ap_uids
+    for non_ap_id in (
+        "02:00:00:00:02:01",
+        "02:00:00:00:03:01",
+        "02:00:00:00:05:01",
+    ):
+        assert f"{entry.entry_id}_ap_{non_ap_id}_health_binary_sensor" not in ap_uids
+
+    # Removing one switch from assets removes its system_status too.
+    await entry.runtime_data.integration_manager.async_reconcile_ap_entities(
+        ("02:00:00:00:01:01", "02:00:00:00:02:01")
+    )
+    remaining_uids = {
+        e.unique_id
+        for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if e.domain == "binary_sensor" and "_ap_" in e.unique_id
+    }
+    assert (
+        f"{entry.entry_id}_ap_02:00:00:00:01:01_system_status_binary_sensor"
+        in remaining_uids
+    )
+    assert (
+        f"{entry.entry_id}_ap_02:00:00:00:01:01_health_binary_sensor" in remaining_uids
+    )
+    assert (
+        f"{entry.entry_id}_ap_02:00:00:00:02:01_system_status_binary_sensor"
+        in remaining_uids
+    )
+    assert (
+        f"{entry.entry_id}_ap_02:00:00:00:03:01_system_status_binary_sensor"
+        not in remaining_uids
+    )

@@ -153,7 +153,10 @@ async def async_setup_entry(
         )
 
     ap_entities: list[SensorEntity] = []
-    for ap in entry.runtime_data.wireless_manager.get_access_points():
+    wireless_manager = entry.runtime_data.wireless_manager
+    for ap in wireless_manager.get_access_points():
+        if not wireless_manager.is_access_point(ap.asset_id):
+            continue
         ap_entities.extend(
             (
                 FirewallaAccessPointClientsSensor(entry, ap.asset_id),
@@ -164,11 +167,7 @@ async def async_setup_entry(
                 FirewallaAccessPointUplinkSpeedSensor(entry, ap.asset_id),
             )
         )
-        if (
-            live := entry.runtime_data.wireless_manager.get_access_point_live(
-                ap.asset_id
-            )
-        ) is not None:
+        if (live := wireless_manager.get_access_point_live(ap.asset_id)) is not None:
             for band in live.bands:
                 ap_entities.extend(
                     (
