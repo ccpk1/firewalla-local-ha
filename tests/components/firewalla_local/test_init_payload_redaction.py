@@ -300,3 +300,78 @@ def test_redact_internal_domain_suffix() -> None:
     assert redacted["policyRules"][0]["appHosts"] == ["**REDACTED**"]
     assert redacted["policyRules"][0]["domain"] == "**REDACTED**"
     assert list(redacted["countryMapping"].keys()) == ["**REDACTED**"]
+
+
+def test_redact_stainfo_and_ap_live_sensitive_fields() -> None:
+    """Test staInfo MACs, bssid, and ssid are redacted while radio metrics stay."""
+    payload = {
+        "assets": {
+            "02:00:00:00:01:01": {
+                "mac": "02:00:00:00:01:01",
+                "cpu": 30.04,
+                "freeMem": 0.4248,
+                "aps": {
+                    "ath0": {
+                        "ssid": "HouseholdWifi",
+                        "bssid": "02-00-00-00-01-02",
+                        "band": "5g",
+                        "channel": 36,
+                        "txBytes": 1200,
+                        "rxBytes": 2400,
+                    }
+                },
+            }
+        },
+        "hosts": [
+            {
+                "mac": "02:00:00:00:AA:01",
+                "name": "Phone",
+                "staInfo": {
+                    "mac": "02-00-00-00-AA-01",
+                    "apMac": "02-00-00-00-01-01",
+                    "staMac": "02-00-00-00-AA-01",
+                    "assetUID": "02:00:00:00:01:01",
+                    "bssid": "02:00:00:00:01:02",
+                    "ssid": "HouseholdWifi",
+                    "band": "6g",
+                    "channel": 5,
+                    "rssi": -53,
+                    "snr": 40,
+                    "txRate": 1440,
+                    "rxRate": 1200,
+                },
+            }
+        ],
+    }
+
+    redacted = redact_runtime_init_payload(payload)
+
+    assert list(redacted["assets"].keys()) == ["**REDACTED**"]
+    ap_live = redacted["assets"]["**REDACTED**"]
+    assert ap_live["mac"] == "**REDACTED**"
+    assert ap_live["cpu"] == 30.04
+    assert ap_live["freeMem"] == 0.4248
+    ath0 = ap_live["aps"]["ath0"]
+    assert ath0["ssid"] == "**REDACTED**"
+    assert ath0["bssid"] == "**REDACTED**"
+    assert ath0["band"] == "5g"
+    assert ath0["channel"] == 36
+    assert ath0["txBytes"] == 1200
+    assert ath0["rxBytes"] == 2400
+
+    host = redacted["hosts"][0]
+    assert host["mac"] == "**REDACTED**"
+    assert host["name"] == "**REDACTED**"
+    sta = host["staInfo"]
+    assert sta["mac"] == "**REDACTED**"
+    assert sta["apMac"] == "**REDACTED**"
+    assert sta["staMac"] == "**REDACTED**"
+    assert sta["assetUID"] == "**REDACTED**"
+    assert sta["bssid"] == "**REDACTED**"
+    assert sta["ssid"] == "**REDACTED**"
+    assert sta["band"] == "6g"
+    assert sta["channel"] == 5
+    assert sta["rssi"] == -53
+    assert sta["snr"] == 40
+    assert sta["txRate"] == 1440
+    assert sta["rxRate"] == 1200

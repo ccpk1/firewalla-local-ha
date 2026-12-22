@@ -52,10 +52,10 @@ Firewalla Local can expose these main surface areas:
 - Firewalla appliance monitoring on the main router device
 - a diagnostic `Sync runtime` button on the main router device
 - per-network status binary sensors for every LAN, VLAN, VPN, and WAN
-- per-SSID status binary sensors and toggle switches for every wireless network
-  when Firewalla AP7 access points are present
-- per-AP system-status binary sensors on a dedicated device per access point
-  when Firewalla AP7 access points are present
+- per-SSID status binary sensors, toggle switches, and disabled-by-default client/traffic
+  sensors for every wireless network when Firewalla AP7 access points are present
+- per-AP system-status, health, client, radio, and diagnostic entities on a dedicated
+  device per access point when Firewalla AP7 access points are present
 - watched-device binary sensors for selected endpoints
 - watched-user usage sensors for selected Firewalla users
 - alarm-active and active-alarm-count entities with bounded category summaries
@@ -556,8 +556,8 @@ and UUID. You do not need a service call to read any of it.
 | WAN speed-test sensors | full test result: upload, latency, jitter, packet loss, server detail, ISP, public IP, timestamp, WAN identity |
 | WAN internet-quality sensors | ping target, sampled time, mean/max/median/min latency, packet loss, WAN identity |
 | Per-network binary sensor | kind, VLAN ID, ports, IPv4/IPv6 addresses and subnets, gateway, DNS, DHCP config, device count, mDNS/SSDP relay, Block ICMP, usage windows, and ranked `top_talkers` (top 5 by combined up/down traffic) |
-| Per-SSID and per-AP entities | band, encryption, WPA3, VLAN, interface, paused state; AP channels, LED, TX power, country, mesh mode, client count |
-| Watched-device binary sensor | IP, device group, network name, connection type, download and upload usage, last-active, the host's Monitoring setting, and conditional Wi-Fi details (SSID, band, RSSI, AP) when wireless |
+| Per-SSID and per-AP entities | band, encryption, WPA3, VLAN, interface, paused state; AP channels (2.4/5/6 GHz), LED, TX power (legacy and per-band), channel width per band, country, mesh mode, timezone, firmware version, backhaul state, healthy since, upstream RSSI/RX/TX rates, and client count |
+| Watched-device binary sensor | IP, device group, network name, connection type, download and upload usage, last-active, the host's Monitoring setting, and conditional Wi-Fi details (SSID, band, RSSI, AP, channel, SNR, TX/RX rates) when wireless |
 | Watched-user sensor | associated device group and names, device count, unique usage, per-app usage, derived last-active |
 | Alarm entities | active/archived/pending counts, per-category counts, and the latest alarm's type, device, message, time, and ID |
 
@@ -584,8 +584,8 @@ It currently exposes:
 - WAN-scoped internet-quality ping latency and packet-loss sensors
 - a diagnostic `Sync runtime` button
 - per-network status binary sensors (LAN, VLAN, VPN, WAN)
-- per-SSID status binary sensors and toggle switches when AP7 access points
-  are present
+- per-SSID status binary sensors, toggle switches, and disabled-by-default client
+  and traffic sensors when AP7 access points are present
 
 ### System-status binary sensor
 
@@ -795,6 +795,20 @@ The per-SSID attributes include:
 - VLAN ID and interface when applicable
 - paused state
 
+Each SSID also provides three disabled-by-default sensors on the main Firewalla
+device:
+
+- **`<SSID> clients`** — connected client count across all APs (from `staInfo`)
+- **`<SSID> transmitted`** — summed `txBytes` across matching AP wireless
+  interfaces (`bytes`, `total_increasing`)
+- **`<SSID> received`** — summed `rxBytes` across matching AP wireless
+  interfaces (`bytes`, `total_increasing`)
+
+> Note: `<SSID> transmitted` and `<SSID> received` report the AP wireless
+> interface counters directly (`txBytes` / `rxBytes` from the AP's side) rather
+> than mapping them to client upload/download. AP reboots reset these counters,
+> which Home Assistant handles via `total_increasing`.
+
 Use these entities for a live, per-wireless-network status and control view on
 your dashboards. For a structured read of the full wireless configuration, use
 the `get_wireless_status` service; to pause or resume one SSID from an
@@ -803,18 +817,52 @@ automation, use the `set_ssid_paused` service.
 ## Per-AP host monitoring (AP7)
 
 When Firewalla AP7 access points are present, the integration creates one Home
-Assistant host per access point, linked to the main Firewalla box host as
-its parent. Each AP host carries a system-status binary sensor that reflects
-whether the access point is currently present in the runtime payload.
+Assistant device per access point, linked to the main Firewalla box device as
+its parent.
+
+Each AP device exposes:
+
+- **AP Status** binary sensor — reflects whether the access point is currently
+  present in the runtime payload
+- **Health** binary sensor (`problem`) — turns on when the AP reports a `healthy`
+  state other than `"Healthy"`
+- **Clients** sensor — total connected clients (from `switchTopology` when
+  present, falling back to `staInfo`; unavailable only when the AP disappears,
+  `unknown` when no count is known)
+- **Clients `<band>`** sensors (disabled by default) — per-band client counts
+  from `staInfo` for each radio band present on that AP (`2.4 GHz`, `5 GHz`,
+  `6 GHz`)
+- **Channel utilization `<band>`** sensors — raw channel utilization percentage
+  (`%`) for each band present on that AP
+- **Diagnostic sensors** (enabled by default under the Diagnostic category):
+  - **Radio temperature `<band>`** (°C) for each present band
+  - **CPU usage** (%)
+  - **Free memory** (%)
+  - **Uptime** (boot timestamp rounded to the minute)
+  - **Latency to Firewalla** (ms)
+  - **Uplink speed** (Mbit/s of the active connected Ethernet port)
+
+> Note on **Channel utilization**: the sensor exposes the raw percentage
+> reported by the AP (`channelUtilization`) without inversion. Whether Firewalla
+> reports busy airtime or free airtime is not yet confirmed from the local
+> payload alone.
 
 The per-AP status attributes include:
 
 - AP name and model
-- 5 GHz and 2.4 GHz channel
+- 2.4 GHz, 5 GHz, and 6 GHz channels (`channel_2g`, `channel_5g`, `channel_6g`)
 - LED state
-- TX power, country, mesh mode, and timezone
+- legacy `tx_power` string (older firmware) and per-band `tx_power_2g`,
+  `tx_power_5g`, `tx_power_6g` (dBm)
+- per-band channel widths (`channel_width_2g`, `channel_width_5g`,
+  `channel_width_6g`, in MHz)
+- country, mesh mode, and timezone
 - pause-WiFi and disable-ACL state
-- live client count (from the switch topology)
+- live client count (from `switchTopology` or `staInfo`)
+- `firmware_version`, `backhaul_state`, `healthy_since` /
+  `healthy_since_timestamp`
+- mesh upstream metrics (`upstream_rssi`, `upstream_rx_rate`,
+  `upstream_tx_rate`; empty lists when wired)
 
 Use these entities for a per-access-point health and coverage view on your
 dashboards. The AP host name follows the Firewalla app (the source of record);
@@ -845,11 +893,14 @@ host identity.
   monitoring is off. A host that has never had the setting changed reports
   `true`, the Firewalla default. Standalone VPN peers report no value. Change it
   with `firewalla_local.set_host_monitoring`
-- when the current switch topology places the host on an AP7 access point,
-  the entity also exposes conditional WiFi attributes:
+- when `switchTopology` or `hosts[].staInfo` places the host on an AP7 access
+  point, the entity also exposes conditional WiFi attributes (`switchTopology`
+  takes precedence when present, with `staInfo` used as fallback and for extra
+  radio metrics):
   - `topology_connection_type` — `wired` or `wireless`
-  - for wireless connections only: `wifi_ssid`, `wifi_band`, `wifi_rssi`, and
-    `wifi_ap` (the access-point name it is attached to)
+  - for wireless connections only: `wifi_ssid`, `wifi_band`, `wifi_rssi`,
+    `wifi_ap` (the access-point name it is attached to), plus `wifi_channel`,
+    `wifi_snr`, `wifi_tx_rate`, and `wifi_rx_rate` when reported in `staInfo`
 - if a selected host disappears from the current Firewalla payload, the
   entity remains in Home Assistant and becomes unavailable instead of being
   silently removed
