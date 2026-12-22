@@ -327,11 +327,32 @@
           "channel_2g": {
             "name": "Channel (2.4 GHz)"
           },
+          "channel_6g": {
+            "name": "Channel (6 GHz)"
+          },
           "led": {
             "name": "LED"
           },
           "tx_power": {
             "name": "TX power"
+          },
+          "tx_power_2g": {
+            "name": "TX power (2.4 GHz)"
+          },
+          "tx_power_5g": {
+            "name": "TX power (5 GHz)"
+          },
+          "tx_power_6g": {
+            "name": "TX power (6 GHz)"
+          },
+          "channel_width_2g": {
+            "name": "Channel width (2.4 GHz)"
+          },
+          "channel_width_5g": {
+            "name": "Channel width (5 GHz)"
+          },
+          "channel_width_6g": {
+            "name": "Channel width (6 GHz)"
           },
           "country": {
             "name": "Country"
@@ -350,6 +371,24 @@
           },
           "client_count": {
             "name": "Clients"
+          },
+          "firmware_version": {
+            "name": "Firmware version"
+          },
+          "backhaul_state": {
+            "name": "Backhaul state"
+          },
+          "healthy_since": {
+            "name": "Healthy since"
+          },
+          "upstream_rssi": {
+            "name": "Upstream RSSI"
+          },
+          "upstream_rx_rate": {
+            "name": "Upstream RX rate"
+          },
+          "upstream_tx_rate": {
+            "name": "Upstream TX rate"
           },
           "purpose": {
             "name": "Purpose",

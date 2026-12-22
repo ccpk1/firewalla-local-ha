@@ -22,11 +22,18 @@ from .const import (
     ATTR_ALARM_MESSAGE,
     ATTR_ALARM_PENDING_COUNT,
     ATTR_ALARM_TYPE,
+    ATTR_AP_BACKHAUL_STATE,
     ATTR_AP_CHANNEL_2G,
     ATTR_AP_CHANNEL_5G,
+    ATTR_AP_CHANNEL_6G,
+    ATTR_AP_CHANNEL_WIDTH_2G,
+    ATTR_AP_CHANNEL_WIDTH_5G,
+    ATTR_AP_CHANNEL_WIDTH_6G,
     ATTR_AP_CLIENT_COUNT,
     ATTR_AP_COUNTRY,
     ATTR_AP_DISABLE_ACL,
+    ATTR_AP_FIRMWARE_VERSION,
+    ATTR_AP_HEALTHY_SINCE,
     ATTR_AP_LED,
     ATTR_AP_MESH_MODE,
     ATTR_AP_MODEL,
@@ -34,6 +41,12 @@ from .const import (
     ATTR_AP_PAUSE_WIFI,
     ATTR_AP_TIMEZONE,
     ATTR_AP_TX_POWER,
+    ATTR_AP_TX_POWER_2G,
+    ATTR_AP_TX_POWER_5G,
+    ATTR_AP_TX_POWER_6G,
+    ATTR_AP_UPSTREAM_RSSI,
+    ATTR_AP_UPSTREAM_RX_RATE,
+    ATTR_AP_UPSTREAM_TX_RATE,
     ATTR_NETWORK_BLOCK_ICMP,
     ATTR_NETWORK_DHCP,
     ATTR_NETWORK_DNS_SERVERS,
@@ -490,8 +503,35 @@ class FirewallaAccessPointStatusBinarySensor(FirewallaEntity, BinarySensorEntity
             ATTR_AP_CHANNEL_2G: (
                 ap_status.channel_2g if ap_status is not None else None
             ),
+            ATTR_AP_CHANNEL_6G: (
+                ap_status.channel_6g if ap_status is not None else None
+            ),
             ATTR_AP_LED: (ap_status.led if ap_status is not None else None),
             ATTR_AP_TX_POWER: (ap_status.tx_power if ap_status is not None else None),
+            ATTR_AP_TX_POWER_2G: (
+                ap_status.tx_power_by_band.get("2g") if ap_status is not None else None
+            ),
+            ATTR_AP_TX_POWER_5G: (
+                ap_status.tx_power_by_band.get("5g") if ap_status is not None else None
+            ),
+            ATTR_AP_TX_POWER_6G: (
+                ap_status.tx_power_by_band.get("6g") if ap_status is not None else None
+            ),
+            ATTR_AP_CHANNEL_WIDTH_2G: (
+                ap_status.channel_width_by_band.get("2g")
+                if ap_status is not None
+                else None
+            ),
+            ATTR_AP_CHANNEL_WIDTH_5G: (
+                ap_status.channel_width_by_band.get("5g")
+                if ap_status is not None
+                else None
+            ),
+            ATTR_AP_CHANNEL_WIDTH_6G: (
+                ap_status.channel_width_by_band.get("6g")
+                if ap_status is not None
+                else None
+            ),
             ATTR_AP_COUNTRY: (ap_status.country if ap_status is not None else None),
             ATTR_AP_MESH_MODE: (ap_status.mesh_mode if ap_status is not None else None),
             ATTR_AP_TIMEZONE: (ap_status.timezone if ap_status is not None else None),
@@ -503,6 +543,30 @@ class FirewallaAccessPointStatusBinarySensor(FirewallaEntity, BinarySensorEntity
             ),
             ATTR_AP_CLIENT_COUNT: (
                 ap_status.client_count if ap_status is not None else None
+            ),
+            ATTR_AP_FIRMWARE_VERSION: (
+                ap_status.firmware_version if ap_status is not None else None
+            ),
+            ATTR_AP_BACKHAUL_STATE: (
+                ap_status.backhaul_state if ap_status is not None else None
+            ),
+            ATTR_AP_HEALTHY_SINCE: (
+                iso_instant(ap_status.healthy_since) if ap_status is not None else None
+            ),
+            ATTR_AP_UPSTREAM_RSSI: (
+                list(ap_status.upstream_rssi)
+                if ap_status is not None and ap_status.upstream_rssi is not None
+                else None
+            ),
+            ATTR_AP_UPSTREAM_RX_RATE: (
+                list(ap_status.upstream_rx_rate)
+                if ap_status is not None and ap_status.upstream_rx_rate is not None
+                else None
+            ),
+            ATTR_AP_UPSTREAM_TX_RATE: (
+                list(ap_status.upstream_tx_rate)
+                if ap_status is not None and ap_status.upstream_tx_rate is not None
+                else None
             ),
         }
 
