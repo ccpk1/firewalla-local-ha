@@ -2753,13 +2753,13 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
     async def async_reconcile_ap_entities(self, asset_ids: tuple[str, ...]) -> None:
         """Remove stale access-point registry entries when APs disappear."""
         entity_registry = er.async_get(self.coordinator.hass)
-        expected_unique_ids = {
+        expected_prefixes = tuple(
             self.build_entity_unique_id(
-                object_id=f"ap_{asset_id}_system_status",
-                suffix=ENTITY_SUFFIX_BINARY_SENSOR,
+                object_id=f"ap_{asset_id}",
+                suffix="",
             )
             for asset_id in asset_ids
-        }
+        )
 
         for entity_entry in er.async_entries_for_config_entry(
             entity_registry,
@@ -2769,7 +2769,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 continue
             if "_ap_" not in entity_entry.unique_id:
                 continue
-            if entity_entry.unique_id in expected_unique_ids:
+            if entity_entry.unique_id.startswith(expected_prefixes):
                 continue
 
             entity_registry.async_remove(entity_entry.entity_id)

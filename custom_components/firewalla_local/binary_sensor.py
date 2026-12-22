@@ -34,6 +34,7 @@ from .const import (
     ATTR_AP_DISABLE_ACL,
     ATTR_AP_FIRMWARE_VERSION,
     ATTR_AP_HEALTHY_SINCE,
+    ATTR_AP_HEALTHY_SINCE_TIMESTAMP,
     ATTR_AP_LED,
     ATTR_AP_MESH_MODE,
     ATTR_AP_MODEL,
@@ -128,6 +129,7 @@ from .const import (
     ENTITY_SUFFIX_BINARY_SENSOR,
     MANUFACTURER,
     TRANS_KEY_ENTITY_BINARY_SENSOR_ALARM_ACTIVE,
+    TRANS_KEY_ENTITY_BINARY_SENSOR_AP_HEALTH,
     TRANS_KEY_ENTITY_BINARY_SENSOR_AP_STATUS,
     TRANS_KEY_ENTITY_BINARY_SENSOR_NETWORK,
     TRANS_KEY_ENTITY_BINARY_SENSOR_SSID,
@@ -135,6 +137,7 @@ from .const import (
     TRANS_KEY_ENTITY_BINARY_SENSOR_WAN_FAILOVER,
     TRANS_KEY_ENTITY_BINARY_SENSOR_WATCHED_DEVICE,
     TRANS_KEY_PURPOSE_ALARM_ACTIVITY,
+    TRANS_KEY_PURPOSE_AP_HEALTH,
     TRANS_KEY_PURPOSE_AP_STATUS,
     TRANS_KEY_PURPOSE_NETWORK,
     TRANS_KEY_PURPOSE_SSID,
@@ -157,6 +160,7 @@ from .helpers.usage_report import serialize_usage_summary
 from .helpers.wan_publish import serialize_wan_health, serialize_wan_routing
 from .managers.wireless_manager import (
     FirewallaAccessPoint,
+    FirewallaAccessPointLive,
     FirewallaSsidProfile,
     FirewallaWirelessConnection,
 )
@@ -203,10 +207,14 @@ async def async_setup_entry(
             for profile in entry.runtime_data.wireless_manager.get_ssid_profiles()
         ]
 
-    ap_entities = [
-        FirewallaAccessPointStatusBinarySensor(entry, ap.asset_id)
-        for ap in entry.runtime_data.wireless_manager.get_access_points()
-    ]
+    ap_entities: list[BinarySensorEntity] = []
+    for ap in entry.runtime_data.wireless_manager.get_access_points():
+        ap_entities.extend(
+            (
+                FirewallaAccessPointStatusBinarySensor(entry, ap.asset_id),
+                FirewallaAccessPointHealthBinarySensor(entry, ap.asset_id),
+            )
+        )
 
     async_add_entities(
         [
@@ -440,20 +448,13 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
         return f"{total_minutes}m"
 
 
-class FirewallaAccessPointStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
-    """Expose one AP7 access-point system-status binary sensor surface."""
-
-    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
-    _attr_translation_key = TRANS_KEY_ENTITY_BINARY_SENSOR_AP_STATUS
+class _FirewallaAccessPointBinarySensor(FirewallaEntity, BinarySensorEntity):
+    """Shared base for AP7 access-point binary sensors."""
 
     def __init__(self, entry: FirewallaConfigEntry, asset_id: str) -> None:
-        """Initialize one access-point status binary sensor."""
+        """Initialize one access-point binary sensor."""
         super().__init__(entry, entry.runtime_data.coordinator)
         self._asset_id = asset_id
-        self._attr_unique_id = self.integration_manager.build_entity_unique_id(
-            object_id=f"ap_{asset_id}_system_status",
-            suffix=ENTITY_SUFFIX_BINARY_SENSOR,
-        )
 
     @property
     def _ap(self) -> FirewallaAccessPoint | None:
@@ -461,9 +462,9 @@ class FirewallaAccessPointStatusBinarySensor(FirewallaEntity, BinarySensorEntity
         return self.wireless_manager.get_access_point(self._asset_id)
 
     @property
-    def _ap_status(self) -> FirewallaAccessPointStatus | None:
-        """Return the current normalized access-point status view."""
-        return self.wireless_manager.build_ap_status(self._asset_id)
+    def _ap_live(self) -> FirewallaAccessPointLive | None:
+        """Return the current live access-point view for this sensor."""
+        return self.wireless_manager.get_access_point_live(self._asset_id)
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -483,6 +484,26 @@ class FirewallaAccessPointStatusBinarySensor(FirewallaEntity, BinarySensorEntity
     def available(self) -> bool:
         """Return whether the access point is present in the runtime payload."""
         return super().available and self._ap is not None
+
+
+class FirewallaAccessPointStatusBinarySensor(_FirewallaAccessPointBinarySensor):
+    """Expose one AP7 access-point system-status binary sensor surface."""
+
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_translation_key = TRANS_KEY_ENTITY_BINARY_SENSOR_AP_STATUS
+
+    def __init__(self, entry: FirewallaConfigEntry, asset_id: str) -> None:
+        """Initialize one access-point status binary sensor."""
+        super().__init__(entry, asset_id)
+        self._attr_unique_id = self.integration_manager.build_entity_unique_id(
+            object_id=f"ap_{asset_id}_system_status",
+            suffix=ENTITY_SUFFIX_BINARY_SENSOR,
+        )
+
+    @property
+    def _ap_status(self) -> FirewallaAccessPointStatus | None:
+        """Return the current normalized access-point status view."""
+        return self.wireless_manager.build_ap_status(self._asset_id)
 
     @property
     def is_on(self) -> bool | None:
@@ -553,6 +574,9 @@ class FirewallaAccessPointStatusBinarySensor(FirewallaEntity, BinarySensorEntity
             ATTR_AP_HEALTHY_SINCE: (
                 iso_instant(ap_status.healthy_since) if ap_status is not None else None
             ),
+            ATTR_AP_HEALTHY_SINCE_TIMESTAMP: (
+                ap_status.healthy_since if ap_status is not None else None
+            ),
             ATTR_AP_UPSTREAM_RSSI: (
                 list(ap_status.upstream_rssi)
                 if ap_status is not None and ap_status.upstream_rssi is not None
@@ -569,6 +593,39 @@ class FirewallaAccessPointStatusBinarySensor(FirewallaEntity, BinarySensorEntity
                 else None
             ),
         }
+
+
+class FirewallaAccessPointHealthBinarySensor(_FirewallaAccessPointBinarySensor):
+    """Expose one AP7 access-point health problem binary sensor."""
+
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_translation_key = TRANS_KEY_ENTITY_BINARY_SENSOR_AP_HEALTH
+
+    def __init__(self, entry: FirewallaConfigEntry, asset_id: str) -> None:
+        """Initialize one access-point health binary sensor."""
+        super().__init__(entry, asset_id)
+        self._attr_unique_id = self.integration_manager.build_entity_unique_id(
+            object_id=f"ap_{asset_id}_health",
+            suffix=ENTITY_SUFFIX_BINARY_SENSOR,
+        )
+
+    @property
+    def available(self) -> bool:
+        """Return whether the AP and its live health data are present."""
+        return super().available and self._ap_live is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return True when the AP reports any health state other than Healthy."""
+        live = self._ap_live
+        if live is None or live.healthy is None:
+            return None
+        return live.healthy != "Healthy"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        """Return bounded metadata attributes."""
+        return self.build_state_attributes(TRANS_KEY_PURPOSE_AP_HEALTH)
 
 
 class FirewallaNetworkBinarySensor(FirewallaEntity, BinarySensorEntity):

@@ -520,3 +520,59 @@ def test_no_aps_returns_empty_views() -> None:
     assert manager.get_sta_connections() == ()
     assert manager.get_ssid_client_count("TestNet") is None
     assert manager.get_ssid_tx_bytes("TestNet") is None
+
+
+def test_unmatched_stainfo_asset_uid_returns_none_not_zero() -> None:
+    """Test staInfo with no matching AP assetUID yields None, not false 0."""
+    manager = _make_manager()
+    payload: dict[str, object] = {
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "ap-1": {"model": "fwap-D", "sysConfig": {"name": "AP 1"}},
+                    "ap-2": {"model": "fwap-D", "sysConfig": {"name": "AP 2"}},
+                }
+            }
+        },
+        "assets": {
+            "ap-1": {"wifis": {"wifi0": {"band": "5g", "temp": 42}}},
+            "ap-2": {"wifis": {"wifi0": {"band": "5g", "temp": 43}}},
+        },
+        "hosts": [
+            {
+                "mac": "02:00:00:00:AA:01",
+                "staInfo": {
+                    "assetUID": "unknown-ap-uid",
+                    "band": "5g",
+                    "ssid": "TestNet",
+                },
+            }
+        ],
+    }
+
+    manager.handle_refresh(payload)
+    ap1 = manager.get_access_point("ap-1")
+    ap2 = manager.get_access_point("ap-2")
+    assert ap1 is not None
+    assert ap2 is not None
+    assert ap1.client_count is None
+    assert ap2.client_count is None
+    assert manager.get_ap_band_client_count("ap-1", "5g") is None
+    assert manager.get_ap_band_client_count("ap-2", "5g") is None
+
+    # Once at least one staInfo matches an AP, another live AP gets 0.
+    payload["hosts"].append(  # type: ignore[attr-defined]
+        {
+            "mac": "02:00:00:00:AA:02",
+            "staInfo": {"assetUID": "ap-1", "band": "5g", "ssid": "TestNet"},
+        }
+    )
+    manager.handle_refresh(payload)
+    ap1 = manager.get_access_point("ap-1")
+    ap2 = manager.get_access_point("ap-2")
+    assert ap1 is not None
+    assert ap2 is not None
+    assert ap1.client_count == 1
+    assert ap2.client_count == 0
+    assert manager.get_ap_band_client_count("ap-1", "5g") == 1
+    assert manager.get_ap_band_client_count("ap-2", "5g") == 0

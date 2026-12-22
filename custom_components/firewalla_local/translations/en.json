@@ -381,6 +381,9 @@
           "healthy_since": {
             "name": "Healthy since"
           },
+          "healthy_since_timestamp": {
+            "name": "Healthy since (epoch)"
+          },
           "upstream_rssi": {
             "name": "Upstream RSSI"
           },
@@ -394,6 +397,20 @@
             "name": "Purpose",
             "state": {
               "purpose_ap_status": "Shows whether the Firewalla access point is available and exposes its status"
+            }
+          }
+        }
+      },
+      "ap_health": {
+        "name": "Health",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ap_health": "Shows whether the Firewalla access point reports an unhealthy condition"
             }
           }
         }
@@ -1025,6 +1042,132 @@
           },
           "associated_host_group": {
             "name": "Associated host group"
+          }
+        }
+      },
+      "ap_clients": {
+        "name": "Clients",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ap_clients": "Shows the number of wireless clients connected to this access point"
+            }
+          }
+        }
+      },
+      "ap_clients_band": {
+        "name": "Clients {band}",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ap_clients": "Shows the number of wireless clients connected to this access point"
+            }
+          }
+        }
+      },
+      "ap_channel_utilization": {
+        "name": "Channel utilization {band}",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ap_channel_utilization": "Shows the channel utilization percentage reported by this access point radio"
+            }
+          }
+        }
+      },
+      "ap_radio_temperature": {
+        "name": "Radio temperature {band}",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ap_radio_temperature": "Shows the temperature reported by this access point radio"
+            }
+          }
+        }
+      },
+      "ap_cpu_usage": {
+        "name": "CPU usage",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ap_cpu_usage": "Shows the current CPU usage reported by this access point"
+            }
+          }
+        }
+      },
+      "ap_free_memory": {
+        "name": "Free memory",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ap_free_memory": "Shows the free memory percentage reported by this access point"
+            }
+          }
+        }
+      },
+      "ap_uptime": {
+        "name": "Uptime",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ap_uptime": "Shows when this access point last booted"
+            }
+          }
+        }
+      },
+      "ap_latency": {
+        "name": "Latency to Firewalla",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ap_latency": "Shows the measured latency from this access point to the Firewalla box"
+            }
+          }
+        }
+      },
+      "ap_uplink_speed": {
+        "name": "Uplink speed",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ap_uplink_speed": "Shows the negotiated uplink port speed for this access point"
+            }
           }
         }
       }

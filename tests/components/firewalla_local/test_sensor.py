@@ -6,9 +6,19 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from homeassistant.const import STATE_ON
+from homeassistant.const import (
+    PERCENTAGE,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+    EntityCategory,
+    UnitOfDataRate,
+    UnitOfTemperature,
+    UnitOfTime,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity_registry import RegistryEntryDisabler
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.firewalla_local.const import (
@@ -1199,3 +1209,362 @@ async def test_system_status_device_counts_use_recent_activity_not_stale_only(
     assert system_state.attributes[ATTR_SYSTEM_HOSTS_TOTAL] == 4
     assert system_state.attributes[ATTR_SYSTEM_HOSTS_ONLINE] == 2
     assert system_state.attributes[ATTR_SYSTEM_HOSTS_OFFLINE] == 2
+
+
+def _snapshot_with_hosts(*hosts: FirewallaHostRuntime) -> FirewallaRuntimeSnapshot:
+    """Return a minimal runtime snapshot carrying the given hosts."""
+    return FirewallaRuntimeSnapshot(
+        appliance_identity=FirewallaApplianceIdentityInput(
+            host="192.168.200.1",
+            group_name="Firewalla",
+            device_name=None,
+            model="gold",
+            serial_number="serial-123",
+            software_version="1.0.0",
+        ),
+        appliance_runtime=FirewallaApplianceRuntimeInput(),
+        policy_rules=(),
+        exception_rule_count=0,
+        hosts=hosts,
+    )
+
+
+async def test_ap_sensors_three_band_and_two_band_and_reconcile(
+    hass: HomeAssistant,
+) -> None:
+    """Test per-AP sensors across 3-band and 2-band APs and D12 reconcile."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Lab AP"},
+                    },
+                    "02:00:00:00:02:01": {
+                        "model": "fwap-C",
+                        "sysConfig": {"name": "Office AP"},
+                    },
+                }
+            }
+        },
+        "assets": {
+            "02:00:00:00:01:01": {
+                "cpu": 30.04,
+                "freeMem": 0.4248,
+                "ts": 1700003642,
+                "sysUptime": 3600,
+                "latencyToController": 1.214,
+                "activeUplink": "eth1.32",
+                "eths": {
+                    "eth1": {"connected": True, "linkSpeed": 2500},
+                },
+                "channelUtilization": {"2g": 67, "5g": 77, "6g": 100},
+                "wifis": {
+                    "wifi0": {"band": "2g", "temp": 42},
+                    "wifi1": {"band": "5g", "temp": 46},
+                    "wifi2": {"band": "6g", "temp": 49},
+                },
+            },
+            "02:00:00:00:02:01": {
+                "cpu": 18,
+                "freeMem": 0.5,
+                "ts": 1700003600,
+                "sysUptime": 1800,
+                "latencyToController": 4.5,
+                "eths": {"eth0": {"connected": False}},
+                "channelUtilization": {"2g": 25, "5g": 40},
+                "wifis": {
+                    "wifi0": {"band": "2g", "temp": 39},
+                    "wifi1": {"band": "5g", "temp": 43},
+                },
+            },
+        },
+        "hosts": [
+            {
+                "mac": "02:00:00:00:AA:01",
+                "staInfo": {"assetUID": "02:00:00:00:01:01", "band": "6g"},
+            },
+            {
+                "mac": "02:00:00:00:AA:02",
+                "staInfo": {"assetUID": "02:00:00:00:01:01", "band": "5g"},
+            },
+        ],
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+
+    # 3-band AP (Lab AP) enabled sensors
+    clients = _state_for_unique_suffix(
+        hass, "sensor", "_ap_02:00:00:00:01:01_clients_sensor"
+    )
+    assert clients.name == "Lab AP Clients"
+    assert clients.state == "2"
+
+    util_6g = _state_for_unique_suffix(
+        hass, "sensor", "_ap_02:00:00:00:01:01_channel_utilization_6g_sensor"
+    )
+    assert util_6g.name == "Lab AP Channel utilization 6 GHz"
+    assert util_6g.state == "100"
+    assert util_6g.attributes["unit_of_measurement"] == PERCENTAGE
+    assert util_6g.attributes["state_class"] == "measurement"
+
+    temp_2g = _state_for_unique_suffix(
+        hass, "sensor", "_ap_02:00:00:00:01:01_radio_temperature_2g_sensor"
+    )
+    assert temp_2g.name == "Lab AP Radio temperature 2.4 GHz"
+    assert temp_2g.state == "42"
+    assert temp_2g.attributes["device_class"] == "temperature"
+    assert temp_2g.attributes["unit_of_measurement"] == UnitOfTemperature.CELSIUS
+
+    cpu = _state_for_unique_suffix(
+        hass, "sensor", "_ap_02:00:00:00:01:01_cpu_usage_sensor"
+    )
+    assert cpu.name == "Lab AP CPU usage"
+    assert float(cpu.state) == pytest.approx(30.04)
+    assert cpu.attributes["unit_of_measurement"] == PERCENTAGE
+
+    free_mem = _state_for_unique_suffix(
+        hass, "sensor", "_ap_02:00:00:00:01:01_free_memory_sensor"
+    )
+    assert free_mem.name == "Lab AP Free memory"
+    assert float(free_mem.state) == pytest.approx(42.5)
+
+    uptime = _state_for_unique_suffix(
+        hass, "sensor", "_ap_02:00:00:00:01:01_uptime_sensor"
+    )
+    assert uptime.name == "Lab AP Uptime"
+    assert uptime.state == datetime.fromtimestamp(1700000040, UTC).isoformat()
+    assert uptime.attributes["device_class"] == "timestamp"
+
+    latency = _state_for_unique_suffix(
+        hass, "sensor", "_ap_02:00:00:00:01:01_latency_sensor"
+    )
+    assert latency.name == "Lab AP Latency to Firewalla"
+    assert float(latency.state) == pytest.approx(1.214)
+    assert latency.attributes["device_class"] == "duration"
+    assert latency.attributes["unit_of_measurement"] == UnitOfTime.MILLISECONDS
+
+    uplink = _state_for_unique_suffix(
+        hass, "sensor", "_ap_02:00:00:00:01:01_uplink_speed_sensor"
+    )
+    assert uplink.name == "Lab AP Uplink speed"
+    assert uplink.state == "2500"
+    assert uplink.attributes["device_class"] == "data_rate"
+    assert (
+        uplink.attributes["unit_of_measurement"] == UnitOfDataRate.MEGABITS_PER_SECOND
+    )
+
+    # Categories & disabled-by-default check
+    clients_entry = registry.async_get(clients.entity_id)
+    util_entry = registry.async_get(util_6g.entity_id)
+    temp_entry = registry.async_get(temp_2g.entity_id)
+    cpu_entry = registry.async_get(cpu.entity_id)
+    assert clients_entry is not None and clients_entry.entity_category is None
+    assert util_entry is not None and util_entry.entity_category is None
+    assert (
+        temp_entry is not None
+        and temp_entry.entity_category == EntityCategory.DIAGNOSTIC
+    )
+    assert (
+        cpu_entry is not None and cpu_entry.entity_category == EntityCategory.DIAGNOSTIC
+    )
+
+    band_clients_6g_entry = next(
+        e
+        for e in registry.entities.values()
+        if e.unique_id.endswith("_ap_02:00:00:00:01:01_clients_6g_sensor")
+    )
+    assert band_clients_6g_entry.disabled_by == RegistryEntryDisabler.INTEGRATION
+    assert band_clients_6g_entry.entity_category is None
+
+    # Enable per-band clients sensor and reload to verify its value
+    registry.async_update_entity(band_clients_6g_entry.entity_id, disabled_by=None)
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    band_clients_6g_state = hass.states.get(band_clients_6g_entry.entity_id)
+    assert band_clients_6g_state is not None
+    assert band_clients_6g_state.state == "1"
+
+    # 2-band AP (Office AP) has no 6 GHz entities at all
+    assert not any(
+        e.unique_id.startswith(f"{entry.entry_id}_ap_02:00:00:00:02:01_")
+        and "_6g_" in e.unique_id
+        for e in registry.entities.values()
+    )
+    office_clients = _state_for_unique_suffix(
+        hass, "sensor", "_ap_02:00:00:00:02:01_clients_sensor"
+    )
+    assert office_clients.state == "0"
+
+    # D12 reconcile: keep Lab AP, remove Office AP
+    await entry.runtime_data.integration_manager.async_reconcile_ap_entities(
+        ("02:00:00:00:01:01",)
+    )
+    assert registry.async_get(clients.entity_id) is not None
+    assert registry.async_get(cpu.entity_id) is not None
+    assert registry.async_get(util_6g.entity_id) is not None
+    assert registry.async_get(band_clients_6g_entry.entity_id) is not None
+    assert registry.async_get(office_clients.entity_id) is None
+
+
+async def test_ap_sensors_missing_live_data_and_missing_values(
+    hass: HomeAssistant,
+) -> None:
+    """Test D14 Clients availability and unavailable/unknown for missing live data."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    # Case 1: AP present with no live assets, staInfo unmatched -> Clients available
+    # (unknown), live sensors unavailable, no per-band sensors.
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Lab AP"},
+                    },
+                    "02:00:00:00:01:02": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Partial AP"},
+                    },
+                }
+            }
+        },
+        "assets": {
+            "02:00:00:00:01:02": {
+                "wifis": {"wifi0": {"band": "2g"}},
+            }
+        },
+        "hosts": [
+            {
+                "mac": "02:00:00:00:AA:01",
+                "staInfo": {"assetUID": "unmatched-uid", "band": "2g"},
+            }
+        ],
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    lab_clients = _state_for_unique_suffix(
+        hass, "sensor", "_ap_02:00:00:00:01:01_clients_sensor"
+    )
+    assert lab_clients.state == STATE_UNKNOWN
+    lab_cpu = _state_for_unique_suffix(
+        hass, "sensor", "_ap_02:00:00:00:01:01_cpu_usage_sensor"
+    )
+    assert lab_cpu.state == STATE_UNAVAILABLE
+
+    partial_cpu = _state_for_unique_suffix(
+        hass, "sensor", "_ap_02:00:00:00:01:02_cpu_usage_sensor"
+    )
+    assert partial_cpu.state == STATE_UNKNOWN
+    partial_temp = _state_for_unique_suffix(
+        hass, "sensor", "_ap_02:00:00:00:01:02_radio_temperature_2g_sensor"
+    )
+    assert partial_temp.state == STATE_UNKNOWN
+
+
+async def test_ap_sensors_absent_when_no_aps(hass: HomeAssistant) -> None:
+    """Test no AP sensors are created when apc.assets is empty."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert [
+        e
+        for e in er.async_get(hass).entities.values()
+        if e.domain == "sensor" and "_ap_" in e.unique_id
+    ] == []

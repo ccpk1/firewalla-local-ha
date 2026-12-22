@@ -457,6 +457,8 @@ class FirewallaWirelessManager(FirewallaBaseManager):
 
     def get_ap_band_client_count(self, asset_id: str, band: str) -> int | None:
         """Return the staInfo client count for one AP and band."""
+        if self._has_sta_data and not self._sta_client_counts_by_ap:
+            return None
         if asset_id not in self._access_points_live and not self._has_sta_data:
             return None
         band_counts = self._sta_band_client_counts_by_ap.get(asset_id)
@@ -591,14 +593,6 @@ class FirewallaWirelessManager(FirewallaBaseManager):
                 )
             )
         return tuple(access_points)
-
-    def _parse_access_points(self) -> tuple[FirewallaAccessPoint, ...]:
-        """Parse AP7 access points from the raw init payload."""
-        access_points = self._parse_base_access_points()
-        client_counts = self._build_ap_client_counts()
-        for ap in access_points:
-            ap.client_count = client_counts.get(ap.asset_id)
-        return access_points
 
     def _parse_access_points_live(
         self,
@@ -910,6 +904,8 @@ class FirewallaWirelessManager(FirewallaBaseManager):
                     return counts
 
         if not self._access_points_live and not self._has_sta_data:
+            return {}
+        if self._has_sta_data and not self._sta_client_counts_by_ap:
             return {}
 
         counts = dict(self._sta_client_counts_by_ap)

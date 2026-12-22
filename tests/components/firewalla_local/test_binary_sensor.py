@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE
+from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -25,6 +25,7 @@ from custom_components.firewalla_local.const import (
     ATTR_AP_DISABLE_ACL,
     ATTR_AP_FIRMWARE_VERSION,
     ATTR_AP_HEALTHY_SINCE,
+    ATTR_AP_HEALTHY_SINCE_TIMESTAMP,
     ATTR_AP_LED,
     ATTR_AP_MESH_MODE,
     ATTR_AP_MODEL,
@@ -2077,6 +2078,7 @@ async def test_ap_status_binary_sensor_exposes_live_attributes_and_stainfo_count
     assert state.attributes[ATTR_AP_FIRMWARE_VERSION] == "1.2.3"
     assert state.attributes[ATTR_AP_BACKHAUL_STATE] == "wired"
     assert state.attributes[ATTR_AP_HEALTHY_SINCE] == "2023-11-14T22:15:00+00:00"
+    assert state.attributes[ATTR_AP_HEALTHY_SINCE_TIMESTAMP] == 1700000100.0
     assert state.attributes[ATTR_AP_UPSTREAM_RSSI] == [-58]
     assert state.attributes[ATTR_AP_UPSTREAM_RX_RATE] == [866]
     assert state.attributes[ATTR_AP_UPSTREAM_TX_RATE] == [780]
@@ -2136,6 +2138,7 @@ async def test_ap_status_binary_sensor_old_firmware_leaves_new_attributes_none(
     assert state.attributes[ATTR_AP_FIRMWARE_VERSION] is None
     assert state.attributes[ATTR_AP_BACKHAUL_STATE] is None
     assert state.attributes[ATTR_AP_HEALTHY_SINCE] is None
+    assert state.attributes[ATTR_AP_HEALTHY_SINCE_TIMESTAMP] is None
     assert state.attributes[ATTR_AP_UPSTREAM_RSSI] is None
     assert state.attributes[ATTR_AP_UPSTREAM_RX_RATE] is None
     assert state.attributes[ATTR_AP_UPSTREAM_TX_RATE] is None
@@ -2274,3 +2277,99 @@ async def test_ap_status_binary_sensor_absent_when_no_aps(
         for entity_id in hass.states.async_entity_ids("binary_sensor")
         if entity_id.endswith("_ap_status")
     ] == []
+    assert [
+        entity_id
+        for entity_id in hass.states.async_entity_ids("binary_sensor")
+        if entity_id.endswith("_health")
+    ] == []
+
+
+async def test_ap_health_binary_sensor_states_and_reconcile(
+    hass: HomeAssistant,
+) -> None:
+    """Test AP Health binary sensor problem states, missing data, and reconcile."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Healthy AP"},
+                    },
+                    "02:00:00:00:01:02": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Degraded AP"},
+                    },
+                    "02:00:00:00:01:03": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Unknown AP"},
+                    },
+                    "02:00:00:00:01:04": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Offline Live AP"},
+                    },
+                }
+            }
+        },
+        "assets": {
+            "02:00:00:00:01:01": {"healthy": "Healthy"},
+            "02:00:00:00:01:02": {"healthy": "Degraded"},
+            "02:00:00:00:01:03": {"cpu": 10.0},
+        },
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    healthy_state = hass.states.get("binary_sensor.healthy_ap_health")
+    degraded_state = hass.states.get("binary_sensor.degraded_ap_health")
+    unknown_state = hass.states.get("binary_sensor.unknown_ap_health")
+    offline_state = hass.states.get("binary_sensor.offline_live_ap_health")
+
+    assert healthy_state is not None
+    assert healthy_state.state == STATE_OFF
+    assert healthy_state.attributes["device_class"] == "problem"
+    assert degraded_state is not None
+    assert degraded_state.state == STATE_ON
+    assert unknown_state is not None
+    assert unknown_state.state == STATE_UNKNOWN
+    assert offline_state is not None
+    assert offline_state.state == STATE_UNAVAILABLE
+
+    # D12 reconcile: keeping 02:00:00:00:01:01 keeps both status and health,
+    # while removing 02:00:00:00:01:02 removes both its status and health.
+    await entry.runtime_data.integration_manager.async_reconcile_ap_entities(
+        ("02:00:00:00:01:01",)
+    )
+    registry = er.async_get(hass)
+    assert registry.async_get("binary_sensor.healthy_ap_ap_status") is not None
+    assert registry.async_get("binary_sensor.healthy_ap_health") is not None
+    assert registry.async_get("binary_sensor.degraded_ap_ap_status") is None
+    assert registry.async_get("binary_sensor.degraded_ap_health") is None
