@@ -484,3 +484,65 @@ def test_redact_scalar_returns_plain_placeholder_across_calls() -> None:
     assert redact_scalar("02:00:00:00:02:01") == "**REDACTED**"
     assert redact_scalar("192.0.2.10") == "**REDACTED**"
     assert redact_scalar("203.0.113.20") == "**REDACTED**"
+
+
+def test_redact_runtime_init_payload_boundary_macs() -> None:
+    """Test MAC redaction with prefix/suffix delimiters on the numbered path."""
+    mac = "02:00:00:00:01:01"
+    dash_mac = "02-00-00-00-01-01"
+    payload = {
+        "bare": mac,
+        "macPrefix": f"mac:{mac}",
+        "ifacePrefix": f"br0:{mac}",
+        "hexPrefix": f"e:{mac}",
+        "digitPrefix": f"1:{mac}",
+        "dashPrefix": f"x1-{mac}",
+        "dashMacPrefix": f"x1-{dash_mac}",
+        "colonSuffix": f"{mac}:1",
+        "dashSuffix": f"{mac}-a",
+        "extraGroups": f"{mac}:22:33:44",
+        "underscorePrefix": f"ap_{mac}",
+    }
+
+    redacted = redact_runtime_init_payload(payload)
+
+    token = "**REDACTED_MAC_1**"
+    assert redacted["bare"] == token
+    assert redacted["macPrefix"] == f"mac:{token}"
+    assert redacted["ifacePrefix"] == f"br0:{token}"
+    assert redacted["hexPrefix"] == f"e:{token}"
+    assert redacted["digitPrefix"] == f"1:{token}"
+    assert redacted["dashPrefix"] == f"x1-{token}"
+    assert redacted["dashMacPrefix"] == f"x1-{token}"
+    assert redacted["colonSuffix"] == f"{token}:1"
+    assert redacted["dashSuffix"] == f"{token}-a"
+    assert redacted["extraGroups"] == f"{token}:22:33:44"
+    assert redacted["underscorePrefix"] == f"ap_{token}"
+
+    serialized = json.dumps(redacted)
+    assert mac not in serialized
+    assert dash_mac not in serialized
+
+
+def test_redact_scalar_boundary_macs() -> None:
+    """Test MAC redaction with prefix/suffix delimiters on public redact_scalar."""
+    mac = "02:00:00:00:01:01"
+    dash_mac = "02-00-00-00-01-01"
+    cases = [
+        (f"mac:{mac}", "mac:**REDACTED**"),
+        (f"br0:{mac}", "br0:**REDACTED**"),
+        (f"e:{mac}", "e:**REDACTED**"),
+        (f"1:{mac}", "1:**REDACTED**"),
+        (f"x1-{mac}", "x1-**REDACTED**"),
+        (f"x1-{dash_mac}", "x1-**REDACTED**"),
+        (f"{mac}:1", "**REDACTED**:1"),
+        (f"{mac}-a", "**REDACTED**-a"),
+        (f"{mac}:22:33:44", "**REDACTED**:22:33:44"),
+        (f"ap_{mac}", "ap_**REDACTED**"),
+    ]
+
+    for raw, expected in cases:
+        result = redact_scalar(raw)
+        assert result == expected
+        assert mac not in result
+        assert dash_mac not in result

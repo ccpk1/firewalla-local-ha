@@ -148,10 +148,12 @@ _EXCLUDED_TOP_LEVEL_KEYS: Final = frozenset(
     }
 )
 
+# Alphanumeric guards instead of \b so `ap_<MAC>` matches after `_`, while
+# keeping prefixes like `mac:<MAC>` from matching mid-prefix (`ac:...`).
 _MAC_RE: Final = re.compile(
-    r"(?i)(?<![0-9a-f])(?<![0-9a-f][:-])"
+    r"(?i)(?<![0-9a-z])"
     r"(?:(?:[0-9a-f]{2}:){5}|(?:[0-9a-f]{2}-){5})[0-9a-f]{2}"
-    r"(?![0-9a-f])(?![:-][0-9a-f])"
+    r"(?![0-9a-z])"
 )
 _IPV4_RE: Final = re.compile(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b")
 # A compressed or full IPv6 address: at least three colon-separated groups, so it
