@@ -86,8 +86,12 @@ from custom_components.firewalla_local.const import (
     ATTR_WATCHED_DEVICE_UPLOAD_USAGE,
     ATTR_WATCHED_DEVICE_WIFI_AP,
     ATTR_WATCHED_DEVICE_WIFI_BAND,
+    ATTR_WATCHED_DEVICE_WIFI_CHANNEL,
     ATTR_WATCHED_DEVICE_WIFI_RSSI,
+    ATTR_WATCHED_DEVICE_WIFI_RX_RATE,
+    ATTR_WATCHED_DEVICE_WIFI_SNR,
     ATTR_WATCHED_DEVICE_WIFI_SSID,
+    ATTR_WATCHED_DEVICE_WIFI_TX_RATE,
     CONF_AID,
     CONF_EID,
     CONF_ENABLE_NETWORK_ENTITIES,
@@ -494,6 +498,279 @@ async def test_watched_device_binary_sensor_exposes_wifi_attributes(
     assert watched_state.attributes[ATTR_WATCHED_DEVICE_WIFI_BAND] == "5g"
     assert watched_state.attributes[ATTR_WATCHED_DEVICE_WIFI_RSSI] == -51
     assert watched_state.attributes[ATTR_WATCHED_DEVICE_WIFI_AP] == "Main Floor"
+
+
+async def test_watched_device_binary_sensor_falls_back_to_stainfo_when_topology_missing(
+    hass: HomeAssistant,
+) -> None:
+    """Test watched device falls back to staInfo when switchTopology is absent."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={CONF_WATCHED_DEVICES: ["02:00:00:00:AA:01", "02:00:00:00:AA:02"]},
+    )
+    entry.add_to_hass(hass)
+
+    snapshot = _snapshot_with_hosts(
+        FirewallaHostRuntime(
+            mac="02:00:00:00:AA:01",
+            host_name="Phone",
+            ip_address="192.0.2.10",
+            group_name=None,
+            network_name="LAN",
+            connection_type="phone",
+            last_active=1700003600.0,
+            download_bytes=100,
+            upload_bytes=200,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="02:00:00:00:AA:02",
+            host_name="Sensor",
+            ip_address="192.0.2.11",
+            group_name=None,
+            network_name="LAN",
+            connection_type="iot",
+            last_active=1700003600.0,
+            download_bytes=10,
+            upload_bytes=20,
+            stale=False,
+        ),
+    )
+
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Lab AP"},
+                    }
+                }
+            }
+        },
+        "hosts": [
+            {
+                "mac": "02:00:00:00:AA:01",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "ssid": "TestNet",
+                    "band": "6g",
+                    "channel": 5,
+                    "rssi": -53,
+                    "snr": 40,
+                    "txRate": 1440,
+                    "rxRate": 1200,
+                },
+            },
+            {
+                "mac": "02:00:00:00:AA:02",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "ssid": "TestNet",
+                    "rssi": -72,
+                },
+            },
+        ],
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    phone = _binary_sensor_state_for_unique_suffix(
+        hass, "_02:00:00:00:AA:01_binary_sensor"
+    )
+    assert phone.attributes[ATTR_WATCHED_DEVICE_TOPOLOGY_CONNECTION_TYPE] == "wireless"
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_SSID] == "TestNet"
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_BAND] == "6g"
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_RSSI] == -53
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_AP] == "Lab AP"
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_CHANNEL] == 5
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_SNR] == 40
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_TX_RATE] == 1440
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_RX_RATE] == 1200
+
+    sensor = _binary_sensor_state_for_unique_suffix(
+        hass, "_02:00:00:00:AA:02_binary_sensor"
+    )
+    assert sensor.attributes[ATTR_WATCHED_DEVICE_TOPOLOGY_CONNECTION_TYPE] == "wireless"
+    assert sensor.attributes[ATTR_WATCHED_DEVICE_WIFI_SSID] == "TestNet"
+    assert sensor.attributes[ATTR_WATCHED_DEVICE_WIFI_RSSI] == -72
+    assert sensor.attributes[ATTR_WATCHED_DEVICE_WIFI_BAND] is None
+    assert sensor.attributes[ATTR_WATCHED_DEVICE_WIFI_CHANNEL] is None
+    assert sensor.attributes[ATTR_WATCHED_DEVICE_WIFI_SNR] is None
+    assert sensor.attributes[ATTR_WATCHED_DEVICE_WIFI_TX_RATE] is None
+    assert sensor.attributes[ATTR_WATCHED_DEVICE_WIFI_RX_RATE] is None
+
+
+async def test_watched_device_binary_sensor_topology_wins_over_stainfo(
+    hass: HomeAssistant,
+) -> None:
+    """Test switchTopology stays primary when both topology and staInfo exist."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={CONF_WATCHED_DEVICES: ["02:00:00:00:AA:01", "02:00:00:00:AA:02"]},
+    )
+    entry.add_to_hass(hass)
+
+    snapshot = _snapshot_with_hosts(
+        FirewallaHostRuntime(
+            mac="02:00:00:00:AA:01",
+            host_name="Phone",
+            ip_address="192.0.2.10",
+            group_name=None,
+            network_name="LAN",
+            connection_type="phone",
+            last_active=1700003600.0,
+            download_bytes=100,
+            upload_bytes=200,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="02:00:00:00:AA:02",
+            host_name="Desktop",
+            ip_address="192.0.2.12",
+            group_name=None,
+            network_name="LAN",
+            connection_type="desktop",
+            last_active=1700003600.0,
+            download_bytes=100,
+            upload_bytes=200,
+            stale=False,
+        ),
+    )
+
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Lab AP"},
+                    }
+                }
+            }
+        },
+        "switchTopology": {
+            "info": {
+                "tree": [
+                    {
+                        "mac": "02:00:00:00:00:01",
+                        "type": "box",
+                        "children": [
+                            {
+                                "mac": "02:00:00:00:01:01",
+                                "name": "Lab AP",
+                                "type": "ap",
+                                "children": [
+                                    {
+                                        "mac": "02:00:00:00:AA:01",
+                                        "type": "device",
+                                        "connectionType": "wireless",
+                                        "ssid": "TopNet",
+                                        "band": "5g",
+                                        "rssi": -48,
+                                    },
+                                    {
+                                        "mac": "02:00:00:00:AA:02",
+                                        "type": "device",
+                                        "connectionType": "wired",
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+        "hosts": [
+            {
+                "mac": "02:00:00:00:AA:01",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "ssid": "StaNet",
+                    "band": "6g",
+                    "channel": 36,
+                    "rssi": -70,
+                    "snr": 38,
+                    "txRate": 866,
+                    "rxRate": 780,
+                },
+            },
+            {
+                "mac": "02:00:00:00:AA:02",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "ssid": "StaNet",
+                    "snr": 30,
+                },
+            },
+        ],
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    phone = _binary_sensor_state_for_unique_suffix(
+        hass, "_02:00:00:00:AA:01_binary_sensor"
+    )
+    assert phone.attributes[ATTR_WATCHED_DEVICE_TOPOLOGY_CONNECTION_TYPE] == "wireless"
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_SSID] == "TopNet"
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_BAND] == "5g"
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_RSSI] == -48
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_AP] == "Lab AP"
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_CHANNEL] == 36
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_SNR] == 38
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_TX_RATE] == 866
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_RX_RATE] == 780
+
+    wired = _binary_sensor_state_for_unique_suffix(
+        hass, "_02:00:00:00:AA:02_binary_sensor"
+    )
+    assert wired.attributes[ATTR_WATCHED_DEVICE_TOPOLOGY_CONNECTION_TYPE] == "wired"
+    assert ATTR_WATCHED_DEVICE_WIFI_SSID not in wired.attributes
+    assert ATTR_WATCHED_DEVICE_WIFI_SNR not in wired.attributes
 
 
 async def test_watched_device_binary_sensor_is_unavailable_when_host_missing(

@@ -124,8 +124,12 @@ from .const import (
     ATTR_WATCHED_DEVICE_UPLOAD_USAGE,
     ATTR_WATCHED_DEVICE_WIFI_AP,
     ATTR_WATCHED_DEVICE_WIFI_BAND,
+    ATTR_WATCHED_DEVICE_WIFI_CHANNEL,
     ATTR_WATCHED_DEVICE_WIFI_RSSI,
+    ATTR_WATCHED_DEVICE_WIFI_RX_RATE,
+    ATTR_WATCHED_DEVICE_WIFI_SNR,
     ATTR_WATCHED_DEVICE_WIFI_SSID,
+    ATTR_WATCHED_DEVICE_WIFI_TX_RATE,
     ENTITY_SUFFIX_BINARY_SENSOR,
     MANUFACTURER,
     TRANS_KEY_ENTITY_BINARY_SENSOR_ALARM_ACTIVE,
@@ -162,6 +166,7 @@ from .managers.wireless_manager import (
     FirewallaAccessPoint,
     FirewallaAccessPointLive,
     FirewallaSsidProfile,
+    FirewallaStaConnection,
     FirewallaWirelessConnection,
 )
 from .models import (
@@ -1087,7 +1092,9 @@ class FirewallaWatchedDeviceBinarySensor(FirewallaEntity, BinarySensorEntity):
                 host.monitoring if host is not None else None
             ),
         }
-        if topology_connection := self._get_topology_connection():
+        topology_connection = self._get_topology_connection()
+        sta_connection = self._get_sta_connection()
+        if topology_connection is not None:
             attributes[ATTR_WATCHED_DEVICE_TOPOLOGY_CONNECTION_TYPE] = (
                 topology_connection.connection_type
             )
@@ -1096,7 +1103,26 @@ class FirewallaWatchedDeviceBinarySensor(FirewallaEntity, BinarySensorEntity):
                 attributes[ATTR_WATCHED_DEVICE_WIFI_BAND] = topology_connection.band
                 attributes[ATTR_WATCHED_DEVICE_WIFI_RSSI] = topology_connection.rssi
                 attributes[ATTR_WATCHED_DEVICE_WIFI_AP] = topology_connection.ap_name
+                if sta_connection is not None:
+                    self._add_sta_detail_attributes(attributes, sta_connection)
+        elif sta_connection is not None:
+            attributes[ATTR_WATCHED_DEVICE_TOPOLOGY_CONNECTION_TYPE] = "wireless"
+            attributes[ATTR_WATCHED_DEVICE_WIFI_SSID] = sta_connection.ssid
+            attributes[ATTR_WATCHED_DEVICE_WIFI_BAND] = sta_connection.band
+            attributes[ATTR_WATCHED_DEVICE_WIFI_RSSI] = sta_connection.rssi
+            attributes[ATTR_WATCHED_DEVICE_WIFI_AP] = sta_connection.ap_name
+            self._add_sta_detail_attributes(attributes, sta_connection)
         return attributes
+
+    @staticmethod
+    def _add_sta_detail_attributes(
+        attributes: dict[str, object], sta_connection: FirewallaStaConnection
+    ) -> None:
+        """Populate extra Wi-Fi attributes provided by hosts[].staInfo."""
+        attributes[ATTR_WATCHED_DEVICE_WIFI_CHANNEL] = sta_connection.channel
+        attributes[ATTR_WATCHED_DEVICE_WIFI_SNR] = sta_connection.snr
+        attributes[ATTR_WATCHED_DEVICE_WIFI_TX_RATE] = sta_connection.tx_rate
+        attributes[ATTR_WATCHED_DEVICE_WIFI_RX_RATE] = sta_connection.rx_rate
 
     def _get_topology_connection(self) -> FirewallaWirelessConnection | None:
         """Return the topology connection info for this host, if any."""
@@ -1106,3 +1132,9 @@ class FirewallaWatchedDeviceBinarySensor(FirewallaEntity, BinarySensorEntity):
             if connection.mac == self._mac:
                 return connection
         return None
+
+    def _get_sta_connection(self) -> FirewallaStaConnection | None:
+        """Return the staInfo Wi-Fi connection info for this host, if any."""
+        if self._host is None:
+            return None
+        return self.wireless_manager.get_sta_connection(self._mac)

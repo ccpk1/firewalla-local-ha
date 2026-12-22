@@ -572,11 +572,23 @@
           "wifi_band": {
             "name": "WiFi band"
           },
+          "wifi_channel": {
+            "name": "WiFi channel"
+          },
           "wifi_rssi": {
             "name": "WiFi signal strength"
           },
+          "wifi_rx_rate": {
+            "name": "WiFi RX rate"
+          },
+          "wifi_snr": {
+            "name": "WiFi SNR"
+          },
           "wifi_ssid": {
             "name": "WiFi network"
+          },
+          "wifi_tx_rate": {
+            "name": "WiFi TX rate"
           },
           "host_group": {
             "name": "Host group"
