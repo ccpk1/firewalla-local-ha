@@ -100,4 +100,14 @@ T4 (coordinator, after CP1 approval): merge to `main`, tag `2.6.1`, build and at
 
 ## Review log
 
+- CP1 (cb2ae42, e7b4800, c6e90f2, 5a13dfc, a109ad1), Dec 22. Pre-review (Sonnet) r1 FIXES NEEDED:
+  public `redact_scalar` numbered every value `_1` per call → 5a13dfc (plain `**REDACTED**` without a
+  context). Review (Opus, Codex out of credits) r1 CHANGES REQUIRED: new `_MAC_RE` leaked `mac:<MAC>`,
+  `br0:<MAC>`, `<MAC>:1` etc.; reviewer's `[0-9a-f]` guards would match inside `mac:`, so the planner
+  chose `(?<![0-9a-z])`/`(?![0-9a-z])` → a109ad1. Pre-review r2 PASS (2218 inputs, 0 regressions vs
+  2.6.0). Review r2 APPROVED (29,500 inputs, 0 regressions).
+- Follow-ups: IPs under sensitive keys stay plain `**REDACTED**` (others numbered); a model-less asset
+  without live data at setup gets no AP-only entities until a reload; a MAC glued to letters/digits
+  (`mac<MAC>`) is not redacted (same as 2.6.0).
+
 ## Done
