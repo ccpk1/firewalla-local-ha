@@ -131,7 +131,8 @@ Per SSID profile (router device, only with SSID entities on, all disabled by def
 - `<SSID> clients`, `<SSID> transmitted`, `<SSID> received` (D13).
 
 Watched device entities, new attributes only: `wifi_snr`, `wifi_tx_rate`, `wifi_rx_rate`,
-`wifi_channel`. Existing `wifi_ssid`, `wifi_band`, `wifi_rssi`, `wifi_ap` now filled from `staInfo`
+`wifi_channel`. `topology_connection_type` is set to `wireless` when the `staInfo` fallback is used
+(same value `switchTopology` gives; accepted at CP2). Existing `wifi_ssid`, `wifi_band`, `wifi_rssi`, `wifi_ap` now filled from `staInfo`
 when `switchTopology` has nothing for that host.
 
 Not allowed: any change to existing unique IDs, entity names, `is_on` logic, services, API calls,
@@ -234,6 +235,18 @@ T7 (after CP2 approval, coordinator with user OK). Bump `manifest.json` to `2.5.
 - Known: 2 `test_release_packaging.py` failures since the fork's 2.5.5.1 bump (pyproject 2.5.5;
   4-part version is not plain semver). T7 must pick a plain semver fork version and bump
   `pyproject.toml` to match (user decision pending).
+
+- CP2 (e9db4f0, 0780a43, a90c65c, 11be917): pre-review Sonnet PASS; review by Opus (Codex out of
+  credits) APPROVED Dec 22. Follow-ups (non-blocking):
+  - F1: per-SSID traffic sums across APs/interfaces; a partial counter reset (one AP reboots) is
+    read by `total_increasing` as a meter reset and over-counts long-term statistics. Fix: per
+    (AP, interface) running total that only adds increases, or per-AP SSID traffic sensors. Only
+    matters with 2+ APs (this install has one).
+  - F2: `icons.json` uses `mdi:upload`/`mdi:download` for transmitted/received; use neutral icons (D13).
+  - F3: per-band and per-SSID client counts are 0 (not None) when live data exists but no host has
+    `staInfo` at all; same as the approved total. Only matters on firmware without `staInfo`.
+  - F4: two SSID profiles with the same SSID name share totals (matched by name).
+  - F5 (from CP1): duplicate host MAC dedupe, stale `staInfo.ts`, `_as_number_tuple` alignment.
 
 ## Done
 
