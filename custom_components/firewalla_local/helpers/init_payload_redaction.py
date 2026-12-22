@@ -242,8 +242,12 @@ def _redact_scalar(value: Any, context: _RedactionContext | None = None) -> Any:
     """Redact sensitive value patterns from a scalar string."""
     if not isinstance(value, str):
         return value
-    active_context = context if context is not None else _RedactionContext()
-    return active_context.redact_text(value)
+    if context is not None:
+        return context.redact_text(value)
+    redacted = value
+    for _, pattern in _REDACTION_PATTERNS:
+        redacted = pattern.sub(_REDACTED, redacted)
+    return redacted
 
 
 def redact_scalar(value: Any) -> Any:

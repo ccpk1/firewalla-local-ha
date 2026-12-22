@@ -548,8 +548,8 @@ def test_a_rule_hit_publishes_no_destination_or_device_identity() -> None:
     assert hit["device_id"] == "**REDACTED**"
     assert hit["destination"] == "**REDACTED**"
     assert hit["device_ip"] == "**REDACTED**"
-    assert hit["destination_ip"] == "**REDACTED_IP_1**"
-    assert hit["destination_mac"] == "**REDACTED_MAC_1**"
+    assert hit["destination_ip"] == "**REDACTED**"
+    assert hit["destination_mac"] == "**REDACTED**"
     # The context that makes the hit diagnosable survives.
     assert hit["timestamp"] == 1774287984.0
     assert hit["destination_kind"] == "domain"

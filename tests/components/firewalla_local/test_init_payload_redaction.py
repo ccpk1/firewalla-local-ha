@@ -6,6 +6,7 @@ import json
 
 from custom_components.firewalla_local.helpers.init_payload_redaction import (
     redact_runtime_init_payload,
+    redact_scalar,
 )
 
 
@@ -475,3 +476,11 @@ def test_redact_token_map_is_isolated_per_call() -> None:
 
     assert first["note"] == "**REDACTED_MAC_1**"
     assert second["note"] == "**REDACTED_MAC_1**"
+
+
+def test_redact_scalar_returns_plain_placeholder_across_calls() -> None:
+    """Test public redact_scalar uses plain **REDACTED** rather than numbered tokens."""
+    assert redact_scalar("02:00:00:00:01:01") == "**REDACTED**"
+    assert redact_scalar("02:00:00:00:02:01") == "**REDACTED**"
+    assert redact_scalar("192.0.2.10") == "**REDACTED**"
+    assert redact_scalar("203.0.113.20") == "**REDACTED**"
