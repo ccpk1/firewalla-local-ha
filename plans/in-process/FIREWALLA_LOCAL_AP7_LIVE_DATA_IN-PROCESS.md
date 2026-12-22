@@ -93,6 +93,27 @@ Handle both with the matching rule in D8, and confirm live in V3.
     a string (old firmware). New attributes `tx_power_2g`, `tx_power_5g`, `tx_power_6g` (int dBm)
     come from the `sysConfig.txPower` object. Add `channel_6g` next to the existing ones.
 
+12. D12 (planner, after CP2 stop): entity registry cleanup. `__init__.py` runs
+    `async_reconcile_ap_entities` and `async_reconcile_ssid_entities` on every setup, and today they
+    delete any `_ap_` / `_ssid_` entity that isn't the one known unique ID, which would delete every
+    new sensor on restart. In scope: `managers/integration_manager.py`. Rule: keep an entity whose
+    unique ID was built (via `build_entity_unique_id`) from an object ID starting with
+    `ap_<asset_id>_` for a current AP, or `ssid_<profile_uuid>` (followed by `_` or the suffix) for a
+    current SSID profile; remove the rest as today. Build the prefixes with the same helper as the
+    entities so they can't drift. A band that disappears from an AP leaves its sensor unavailable
+    (not removed); that is accepted. Tests: new AP/SSID sensors survive a reconcile; entities of a
+    removed AP/SSID are still removed; the existing reconcile tests still pass.
+13. D13 (planner, after CP2 stop): per-SSID traffic direction is unconfirmed. In the payload,
+    `rxBytes` is much larger than `txBytes` on busy interfaces, which doesn't fit the usual
+    "clients download more" pattern, so don't map to upload/download. Name the sensors from the
+    AP's side: `<SSID> transmitted` = sum of `txBytes`, `<SSID> received` = sum of `rxBytes`.
+    Unique ID keys `tx_bytes` / `rx_bytes`. The user guide says these are the AP's counters.
+14. D14 (planner, after CP2 stop): the AP `Clients` (total) sensor is available whenever the AP is
+    present (like the AP status entity), because the count can come from `switchTopology` without
+    live data; its value is None when no count is known. Per-band clients need `staInfo` and follow
+    the same rule (available with the AP, None without a count). The other live sensors stay
+    unavailable when live data for the AP is missing.
+
 ## Allowed visible changes
 
 Per AP device (`<ap>` = the AP's device; `<b>` = each present band, from 2g, 5g, 6g):
@@ -107,7 +128,7 @@ Per AP device (`<ap>` = the AP's device; `<b>` = each present band, from 2g, 5g,
   now filled from `staInfo` when `switchTopology` is absent. No attribute removed or renamed.
 
 Per SSID profile (router device, only with SSID entities on, all disabled by default):
-- `<SSID> clients`, `<SSID> upload`, `<SSID> download`.
+- `<SSID> clients`, `<SSID> transmitted`, `<SSID> received` (D13).
 
 Watched device entities, new attributes only: `wifi_snr`, `wifi_tx_rate`, `wifi_rx_rate`,
 `wifi_channel`. Existing `wifi_ssid`, `wifi_band`, `wifi_rssi`, `wifi_ap` now filled from `staInfo`
@@ -168,7 +189,8 @@ T3. AP sensors and Health binary sensor. `sensor.py`, `binary_sensor.py`, `const
     - Add `healthy_since_timestamp` (epoch) next to `healthy_since` on the AP status entity,
       with its translation entry.
   - Commit: one.
-T4. Per-SSID sensors. `sensor.py`, `const.py`, `translations/en.json`. Per D10. Commit: one.
+T4. Per-SSID sensors. `sensor.py`, `const.py`, `translations/en.json`. Per D10 and D13. Commit: one.
+    (T3 also edits `managers/integration_manager.py` for the AP reconcile, T4 for the SSID reconcile, per D12.)
 T5. Watched-device Wi-Fi fallback. `binary_sensor.py` (`_get_topology_connection` area),
     `const.py`, `translations/en.json`. Per D3. Commit: one.
 T6. Docs and quality. `docs/USER_GUIDE.md` (new entities and attributes, the D5 note),
