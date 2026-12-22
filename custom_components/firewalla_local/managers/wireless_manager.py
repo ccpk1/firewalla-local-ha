@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from math import isfinite
 from typing import Any, Final
 
+from homeassistant.helpers import device_registry as dr
 from homeassistant.util.json import JsonObjectType
 
 from ..api import FirewallaApiClient
@@ -44,6 +48,90 @@ _RAW_TYPE_KEY: Final = "type"
 _RAW_AP_TYPE_KEY: Final = "ap"
 _RAW_DEVICE_TYPE_KEY: Final = "device"
 _RAW_CHILDREN_KEY: Final = "children"
+_RAW_HOSTS_KEY: Final = "hosts"
+_RAW_STA_INFO_KEY: Final = "staInfo"
+_RAW_ASSET_UID_KEY: Final = "assetUID"
+_RAW_MAC_KEY: Final = "mac"
+_RAW_APS_KEY: Final = "aps"
+_RAW_WIFIS_KEY: Final = "wifis"
+_RAW_CHANNEL_UTILIZATION_KEY: Final = "channelUtilization"
+_RAW_HEALTHY_KEY: Final = "healthy"
+_RAW_HEALTHY_SINCE_KEY: Final = "healthySince"
+_RAW_CPU_KEY: Final = "cpu"
+_RAW_FREE_MEM_KEY: Final = "freeMem"
+_RAW_SYS_UPTIME_KEY: Final = "sysUptime"
+_RAW_VERSION_KEY: Final = "version"
+_RAW_BACKHAUL_STATE_KEY: Final = "backhaulState"
+_RAW_ACTIVE_UPLINK_KEY: Final = "activeUplink"
+_RAW_ETHS_KEY: Final = "eths"
+_RAW_CONNECTED_KEY: Final = "connected"
+_RAW_LINK_SPEED_KEY: Final = "linkSpeed"
+_RAW_LATENCY_TO_CONTROLLER_KEY: Final = "latencyToController"
+_RAW_UPSTREAM_RSSIS_KEY: Final = "upstreamRSSIs"
+_RAW_UPSTREAM_RX_RATES_KEY: Final = "upstreamRxRates"
+_RAW_UPSTREAM_TX_RATES_KEY: Final = "upstreamTxRates"
+_RAW_WIDTH_KEY: Final = "width"
+_RAW_TEMP_KEY: Final = "temp"
+_RAW_TX_BYTES_KEY: Final = "txBytes"
+_RAW_RX_BYTES_KEY: Final = "rxBytes"
+_RAW_RSSI_KEY: Final = "rssi"
+_RAW_SNR_KEY: Final = "snr"
+_RAW_TX_RATE_KEY: Final = "txRate"
+_RAW_RX_RATE_KEY: Final = "rxRate"
+
+_CANONICAL_BAND_ORDER: Final = {"2g": 0, "5g": 1, "6g": 2}
+
+
+def _as_str(value: object) -> str | None:
+    """Return a non-empty stripped string or None."""
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+def _as_int(value: object) -> int | None:
+    """Return an int (excluding bool) or None."""
+    if isinstance(value, bool):
+        return None
+    return value if isinstance(value, int) else None
+
+
+def _as_float(value: object) -> float | None:
+    """Return a finite float (excluding bool) or None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)) and isfinite(value):
+        return float(value)
+    return None
+
+
+def _as_number(value: object) -> int | float | None:
+    """Return an int or finite float (excluding bool) or None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and isfinite(value):
+        return value
+    return None
+
+
+def _as_number_tuple(value: object) -> tuple[int | float, ...] | None:
+    """Return a tuple of numbers from a list payload, or None if malformed."""
+    if not isinstance(value, list):
+        return None
+    numbers = [num for item in value if (num := _as_number(item)) is not None]
+    if value and not numbers:
+        return None
+    return tuple(numbers)
+
+
+def _sort_bands(bands: set[str]) -> tuple[str, ...]:
+    """Return bands ordered canonically (2g, 5g, 6g, then alphabetical)."""
+    return tuple(
+        sorted(bands, key=lambda band: (_CANONICAL_BAND_ORDER.get(band, 99), band))
+    )
 
 
 class FirewallaSsidProfile:
@@ -97,6 +185,7 @@ class FirewallaAccessPoint:
         "asset_id",
         "channel_2g",
         "channel_5g",
+        "channel_6g",
         "client_count",
         "country",
         "disable_acl",
@@ -107,6 +196,7 @@ class FirewallaAccessPoint:
         "pause_wifi",
         "timezone",
         "tx_power",
+        "tx_power_by_band",
     )
 
     def __init__(
@@ -117,8 +207,10 @@ class FirewallaAccessPoint:
         model: str | None,
         channel_5g: str | None,
         channel_2g: str | None,
+        channel_6g: str | None = None,
         led: str | None,
         tx_power: str | None,
+        tx_power_by_band: dict[str, int] | None = None,
         country: str | None,
         mesh_mode: str | None,
         timezone: str | None,
@@ -132,14 +224,60 @@ class FirewallaAccessPoint:
         self.model = model
         self.channel_5g = channel_5g
         self.channel_2g = channel_2g
+        self.channel_6g = channel_6g
         self.led = led
         self.tx_power = tx_power
+        self.tx_power_by_band = (
+            dict(tx_power_by_band) if tx_power_by_band is not None else {}
+        )
         self.country = country
         self.mesh_mode = mesh_mode
         self.timezone = timezone
         self.pause_wifi = pause_wifi
         self.disable_acl = disable_acl
         self.client_count = client_count
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaAccessPointLive:
+    """Normalized live radio, health, and uplink view for one AP7 access point."""
+
+    asset_id: str
+    mac: str | None = None
+    bands: tuple[str, ...] = ()
+    channel_by_band: dict[str, int] = field(default_factory=dict)
+    width_by_band: dict[str, int] = field(default_factory=dict)
+    tx_power_by_band: dict[str, int] = field(default_factory=dict)
+    utilization_by_band: dict[str, int] = field(default_factory=dict)
+    temperature_by_band: dict[str, int] = field(default_factory=dict)
+    healthy: str | None = None
+    healthy_since: float | None = None
+    cpu_percent: float | None = None
+    free_memory_percent: float | None = None
+    boot_time: datetime | None = None
+    firmware_version: str | None = None
+    backhaul_state: str | None = None
+    uplink_speed_mbps: int | None = None
+    latency_ms: float | None = None
+    upstream_rssis: tuple[int | float, ...] | None = None
+    upstream_rx_rates: tuple[int | float, ...] | None = None
+    upstream_tx_rates: tuple[int | float, ...] | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaStaConnection:
+    """Normalized per-host Wi-Fi connection info from hosts[].staInfo."""
+
+    mac: str
+    ap_asset_id: str | None = None
+    ap_name: str | None = None
+    ssid: str | None = None
+    band: str | None = None
+    channel: int | None = None
+    rssi: int | None = None
+    snr: int | None = None
+    tx_rate: int | None = None
+    rx_rate: int | None = None
 
 
 class FirewallaWirelessConnection:
@@ -189,11 +327,27 @@ class FirewallaWirelessManager(FirewallaBaseManager):
         super().__init__(coordinator, entry, client)
         self._last_payload: dict[str, object] = {}
         self._access_points: tuple[FirewallaAccessPoint, ...] = ()
+        self._access_points_live: dict[str, FirewallaAccessPointLive] = {}
+        self._ap_lookup: dict[str, str] = {}
+        self._sta_connections: tuple[FirewallaStaConnection, ...] = ()
+        self._sta_by_mac: dict[str, FirewallaStaConnection] = {}
+        self._sta_client_counts_by_ap: dict[str, int] = {}
+        self._sta_band_client_counts_by_ap: dict[str, dict[str, int]] = {}
+        self._ssid_client_counts: dict[str, int] = {}
+        self._ssid_tx_bytes: dict[str, int] = {}
+        self._ssid_rx_bytes: dict[str, int] = {}
+        self._has_sta_data: bool = False
 
     def handle_refresh(self, payload: Mapping[str, object]) -> None:
         """Store the latest raw init payload for wireless reads."""
         self._last_payload = dict(payload)
-        self._access_points = self._parse_access_points()
+        self._access_points = self._parse_base_access_points()
+        self._ap_lookup = self._build_ap_lookup(self._access_points)
+        self._access_points_live = self._parse_access_points_live(self._access_points)
+        self._parse_sta_connections()
+        client_counts = self._build_ap_client_counts()
+        for ap in self._access_points:
+            ap.client_count = client_counts.get(ap.asset_id)
 
     def _get_apc(self) -> dict[str, Any]:
         """Return the current ``networkConfig.apc`` value or an empty dict."""
@@ -282,14 +436,92 @@ class FirewallaWirelessManager(FirewallaBaseManager):
         """Return the current AP7 access points from the cached parse."""
         return self._access_points
 
-    def _parse_access_points(self) -> tuple[FirewallaAccessPoint, ...]:
-        """Parse AP7 access points from the raw init payload."""
+    def get_access_points_live(self) -> tuple[FirewallaAccessPointLive, ...]:
+        """Return the live AP7 views from the cached parse."""
+        return tuple(self._access_points_live.values())
+
+    def get_access_point_live(self, asset_id: str) -> FirewallaAccessPointLive | None:
+        """Return the live AP7 view for one access point."""
+        return self._access_points_live.get(asset_id)
+
+    def get_sta_connections(self) -> tuple[FirewallaStaConnection, ...]:
+        """Return per-host Wi-Fi connection views parsed from hosts[].staInfo."""
+        return self._sta_connections
+
+    def get_sta_connection(self, mac: str) -> FirewallaStaConnection | None:
+        """Return the staInfo connection for one host MAC, if present."""
+        normalized_mac = dr.format_mac(mac)
+        if not normalized_mac:
+            return None
+        return self._sta_by_mac.get(normalized_mac)
+
+    def get_ap_band_client_count(self, asset_id: str, band: str) -> int | None:
+        """Return the staInfo client count for one AP and band."""
+        if asset_id not in self._access_points_live and not self._has_sta_data:
+            return None
+        band_counts = self._sta_band_client_counts_by_ap.get(asset_id)
+        if band_counts is None:
+            return 0 if asset_id in self._access_points_live else None
+        return band_counts.get(band, 0)
+
+    def get_ssid_client_count(self, ssid_name: str) -> int | None:
+        """Return the staInfo client count for one SSID name across all APs."""
+        if not self._access_points_live and not self._has_sta_data:
+            return None
+        return self._ssid_client_counts.get(ssid_name, 0)
+
+    def get_ssid_tx_bytes(self, ssid_name: str) -> int | None:
+        """Return summed txBytes for one SSID name across all AP interfaces."""
+        return self._ssid_tx_bytes.get(ssid_name)
+
+    def get_ssid_rx_bytes(self, ssid_name: str) -> int | None:
+        """Return summed rxBytes for one SSID name across all AP interfaces."""
+        return self._ssid_rx_bytes.get(ssid_name)
+
+    def _resolve_ap_asset_id(self, candidate: str | None) -> str | None:
+        """Resolve a candidate asset ID, UID, or MAC to a configured AP asset_id."""
+        if candidate is None:
+            return None
+        stripped = candidate.strip()
+        if not stripped:
+            return None
+        if stripped in self._ap_lookup:
+            return self._ap_lookup[stripped]
+        formatted = dr.format_mac(stripped)
+        return self._ap_lookup.get(formatted)
+
+    @staticmethod
+    def _build_ap_lookup(
+        access_points: tuple[FirewallaAccessPoint, ...],
+    ) -> dict[str, str]:
+        """Build a lookup table from asset IDs and normalized MACs to asset_id."""
+        lookup: dict[str, str] = {}
+        for ap in access_points:
+            lookup[ap.asset_id] = ap.asset_id
+            if formatted := dr.format_mac(ap.asset_id):
+                lookup.setdefault(formatted, ap.asset_id)
+        return lookup
+
+    @staticmethod
+    def _parse_tx_power_by_band(raw_tx_power: object) -> dict[str, int]:
+        """Parse the sysConfig.txPower per-band integer mapping."""
+        if not isinstance(raw_tx_power, dict):
+            return {}
+        result: dict[str, int] = {}
+        for raw_band, raw_value in raw_tx_power.items():
+            band = _as_str(raw_band)
+            power = _as_int(raw_value)
+            if band is not None and power is not None:
+                result[band] = power
+        return result
+
+    def _parse_base_access_points(self) -> tuple[FirewallaAccessPoint, ...]:
+        """Parse configured AP7 access points from networkConfig.apc.assets."""
         apc = self._get_apc()
         raw_assets = apc.get(_RAW_ASSETS_KEY)
         if not isinstance(raw_assets, dict):
             return ()
 
-        client_counts = self._build_ap_client_counts()
         access_points: list[FirewallaAccessPoint] = []
         for asset_id, raw_asset in raw_assets.items():
             if not isinstance(asset_id, str) or not isinstance(raw_asset, dict):
@@ -298,6 +530,7 @@ class FirewallaWirelessManager(FirewallaBaseManager):
             sys_config = raw_sys_config if isinstance(raw_sys_config, dict) else {}
             raw_channel = sys_config.get(_RAW_CHANNEL_KEY)
             channel = raw_channel if isinstance(raw_channel, dict) else {}
+            raw_tx_power = sys_config.get(_RAW_TX_POWER_KEY)
             access_points.append(
                 FirewallaAccessPoint(
                     asset_id=asset_id,
@@ -321,16 +554,14 @@ class FirewallaWirelessManager(FirewallaBaseManager):
                         if isinstance(channel.get("2g"), str)
                         else None
                     ),
+                    channel_6g=_as_str(channel.get("6g")),
                     led=(
                         sys_config.get(_RAW_LED_KEY)
                         if isinstance(sys_config.get(_RAW_LED_KEY), str)
                         else None
                     ),
-                    tx_power=(
-                        sys_config.get(_RAW_TX_POWER_KEY)
-                        if isinstance(sys_config.get(_RAW_TX_POWER_KEY), str)
-                        else None
-                    ),
+                    tx_power=(raw_tx_power if isinstance(raw_tx_power, str) else None),
+                    tx_power_by_band=self._parse_tx_power_by_band(raw_tx_power),
                     country=(
                         sys_config.get(_RAW_COUNTRY_KEY)
                         if isinstance(sys_config.get(_RAW_COUNTRY_KEY), str)
@@ -356,10 +587,293 @@ class FirewallaWirelessManager(FirewallaBaseManager):
                         if isinstance(sys_config.get(_RAW_DISABLE_ACL_KEY), bool)
                         else None
                     ),
-                    client_count=client_counts.get(asset_id),
+                    client_count=None,
                 )
             )
         return tuple(access_points)
+
+    def _parse_access_points(self) -> tuple[FirewallaAccessPoint, ...]:
+        """Parse AP7 access points from the raw init payload."""
+        access_points = self._parse_base_access_points()
+        client_counts = self._build_ap_client_counts()
+        for ap in access_points:
+            ap.client_count = client_counts.get(ap.asset_id)
+        return access_points
+
+    def _parse_access_points_live(
+        self,
+        access_points: tuple[FirewallaAccessPoint, ...],
+    ) -> dict[str, FirewallaAccessPointLive]:
+        """Parse live AP7 radio, health, uplink, and per-SSID traffic data."""
+        self._ssid_tx_bytes = {}
+        self._ssid_rx_bytes = {}
+
+        raw_live_assets = self._last_payload.get(_RAW_ASSETS_KEY)
+        if not isinstance(raw_live_assets, dict) or not access_points:
+            return {}
+
+        # First match live asset entries to configured APs per D8, preferring
+        # direct key matches over MAC matches.
+        matched_entries: dict[str, tuple[str, dict[str, Any]]] = {}
+        matched_by_key: set[str] = set()
+        for raw_key, raw_live in raw_live_assets.items():
+            if not isinstance(raw_key, str) or not isinstance(raw_live, dict):
+                continue
+            matched_asset_id = self._resolve_ap_asset_id(raw_key)
+            key_matched = matched_asset_id is not None
+            if matched_asset_id is None:
+                raw_mac = _as_str(raw_live.get(_RAW_MAC_KEY))
+                matched_asset_id = self._resolve_ap_asset_id(raw_mac)
+            if matched_asset_id is None:
+                continue
+            if matched_asset_id in matched_entries and not (
+                key_matched and matched_asset_id not in matched_by_key
+            ):
+                continue
+            if key_matched:
+                matched_by_key.add(matched_asset_id)
+            matched_entries[matched_asset_id] = (raw_key, raw_live)
+
+        live_by_ap: dict[str, FirewallaAccessPointLive] = {}
+
+        for matched_asset_id, (raw_key, raw_live) in matched_entries.items():
+            live_mac_str = _as_str(raw_live.get(_RAW_MAC_KEY))
+            live_mac = dr.format_mac(live_mac_str) if live_mac_str else None
+            if live_mac_str and not live_mac:
+                live_mac = None
+
+            first_by_band: dict[str, dict[str, Any]] = {}
+            active_by_band: dict[str, dict[str, Any]] = {}
+            raw_aps = raw_live.get(_RAW_APS_KEY)
+            if isinstance(raw_aps, dict):
+                for raw_intf in raw_aps.values():
+                    if not isinstance(raw_intf, dict):
+                        continue
+                    band = _as_str(raw_intf.get(_RAW_BAND_KEY))
+                    tx_bytes = _as_int(raw_intf.get(_RAW_TX_BYTES_KEY))
+                    rx_bytes = _as_int(raw_intf.get(_RAW_RX_BYTES_KEY))
+                    if band is not None:
+                        first_by_band.setdefault(band, raw_intf)
+                        has_traffic = (tx_bytes is not None and tx_bytes > 0) or (
+                            rx_bytes is not None and rx_bytes > 0
+                        )
+                        if has_traffic and band not in active_by_band:
+                            active_by_band[band] = raw_intf
+
+                    ssid = _as_str(raw_intf.get(_RAW_SSID_KEY))
+                    if ssid is not None:
+                        if tx_bytes is not None and tx_bytes >= 0:
+                            self._ssid_tx_bytes[ssid] = (
+                                self._ssid_tx_bytes.get(ssid, 0) + tx_bytes
+                            )
+                        if rx_bytes is not None and rx_bytes >= 0:
+                            self._ssid_rx_bytes[ssid] = (
+                                self._ssid_rx_bytes.get(ssid, 0) + rx_bytes
+                            )
+
+            channel_by_band: dict[str, int] = {}
+            width_by_band: dict[str, int] = {}
+            tx_power_by_band: dict[str, int] = {}
+            for band, first_intf in first_by_band.items():
+                chosen = active_by_band.get(band, first_intf)
+                if (ch := _as_int(chosen.get(_RAW_CHANNEL_KEY))) is not None and ch > 0:
+                    channel_by_band[band] = ch
+                if (w := _as_int(chosen.get(_RAW_WIDTH_KEY))) is not None and w > 0:
+                    width_by_band[band] = w
+                if (pwr := _as_int(chosen.get(_RAW_TX_POWER_KEY))) is not None:
+                    tx_power_by_band[band] = pwr
+
+            present_bands: set[str] = set()
+            temperature_by_band: dict[str, int] = {}
+            raw_wifis = raw_live.get(_RAW_WIFIS_KEY)
+            if isinstance(raw_wifis, dict):
+                for raw_radio in raw_wifis.values():
+                    if not isinstance(raw_radio, dict):
+                        continue
+                    band = _as_str(raw_radio.get(_RAW_BAND_KEY))
+                    if band is None:
+                        continue
+                    present_bands.add(band)
+                    if (temp := _as_int(raw_radio.get(_RAW_TEMP_KEY))) is not None:
+                        temperature_by_band[band] = temp
+
+            utilization_by_band: dict[str, int] = {}
+            raw_util = raw_live.get(_RAW_CHANNEL_UTILIZATION_KEY)
+            if isinstance(raw_util, dict):
+                for raw_band, raw_val in raw_util.items():
+                    band = _as_str(raw_band)
+                    if band is None or raw_val is None:
+                        continue
+                    present_bands.add(band)
+                    util = _as_int(raw_val)
+                    if util is not None and 0 <= util <= 100:
+                        utilization_by_band[band] = util
+
+            healthy_since = _as_float(raw_live.get(_RAW_HEALTHY_SINCE_KEY))
+            if healthy_since is not None and healthy_since <= 0:
+                healthy_since = None
+
+            cpu = _as_float(raw_live.get(_RAW_CPU_KEY))
+            cpu_percent = cpu if cpu is not None and cpu >= 0.0 else None
+
+            free_mem = _as_float(raw_live.get(_RAW_FREE_MEM_KEY))
+            free_memory_percent = (
+                round(free_mem * 100, 1)
+                if free_mem is not None and 0.0 <= free_mem <= 1.0
+                else None
+            )
+
+            boot_time: datetime | None = None
+            ts = _as_float(raw_live.get(_RAW_TS_KEY))
+            sys_uptime = _as_float(raw_live.get(_RAW_SYS_UPTIME_KEY))
+            if ts is not None and ts > 0 and sys_uptime is not None and sys_uptime >= 0:
+                boot_epoch = ts - sys_uptime
+                if boot_epoch > 0:
+                    rounded_epoch = round(boot_epoch / 60) * 60
+                    try:
+                        boot_time = datetime.fromtimestamp(rounded_epoch, tz=UTC)
+                    except (OverflowError, OSError, ValueError):
+                        boot_time = None
+
+            latency = _as_float(raw_live.get(_RAW_LATENCY_TO_CONTROLLER_KEY))
+            latency_ms = latency if latency is not None and latency >= 0.0 else None
+
+            live_by_ap[matched_asset_id] = FirewallaAccessPointLive(
+                asset_id=matched_asset_id,
+                mac=live_mac,
+                bands=_sort_bands(present_bands),
+                channel_by_band=channel_by_band,
+                width_by_band=width_by_band,
+                tx_power_by_band=tx_power_by_band,
+                utilization_by_band=utilization_by_band,
+                temperature_by_band=temperature_by_band,
+                healthy=_as_str(raw_live.get(_RAW_HEALTHY_KEY)),
+                healthy_since=healthy_since,
+                cpu_percent=cpu_percent,
+                free_memory_percent=free_memory_percent,
+                boot_time=boot_time,
+                firmware_version=_as_str(raw_live.get(_RAW_VERSION_KEY)),
+                backhaul_state=_as_str(raw_live.get(_RAW_BACKHAUL_STATE_KEY)),
+                uplink_speed_mbps=self._extract_uplink_speed(raw_live),
+                latency_ms=latency_ms,
+                upstream_rssis=_as_number_tuple(raw_live.get(_RAW_UPSTREAM_RSSIS_KEY)),
+                upstream_rx_rates=_as_number_tuple(
+                    raw_live.get(_RAW_UPSTREAM_RX_RATES_KEY)
+                ),
+                upstream_tx_rates=_as_number_tuple(
+                    raw_live.get(_RAW_UPSTREAM_TX_RATES_KEY)
+                ),
+            )
+            if live_mac:
+                self._ap_lookup.setdefault(live_mac, matched_asset_id)
+            self._ap_lookup.setdefault(raw_key, matched_asset_id)
+            if formatted_key := dr.format_mac(raw_key):
+                self._ap_lookup.setdefault(formatted_key, matched_asset_id)
+
+        return live_by_ap
+
+    @staticmethod
+    def _extract_uplink_speed(raw_live: Mapping[str, object]) -> int | None:
+        """Extract the connected uplink port speed in Mbps."""
+        raw_eths = raw_live.get(_RAW_ETHS_KEY)
+        if not isinstance(raw_eths, dict):
+            return None
+
+        active_uplink = _as_str(raw_live.get(_RAW_ACTIVE_UPLINK_KEY))
+        if active_uplink is not None:
+            base_port = active_uplink.split(".", 1)[0]
+            raw_port = raw_eths.get(base_port)
+            if not isinstance(raw_port, dict):
+                raw_port = raw_eths.get(active_uplink)
+            if (
+                not isinstance(raw_port, dict)
+                or raw_port.get(_RAW_CONNECTED_KEY) is not True
+            ):
+                return None
+            speed = _as_int(raw_port.get(_RAW_LINK_SPEED_KEY))
+            return speed if speed is not None and speed > 0 else None
+
+        for raw_port in raw_eths.values():
+            if not isinstance(raw_port, dict):
+                continue
+            if raw_port.get(_RAW_CONNECTED_KEY) is not True:
+                continue
+            speed = _as_int(raw_port.get(_RAW_LINK_SPEED_KEY))
+            if speed is not None and speed > 0:
+                return speed
+        return None
+
+    def _parse_sta_connections(self) -> None:
+        """Parse Wi-Fi connections and aggregate counts from hosts[].staInfo."""
+        connections: list[FirewallaStaConnection] = []
+        by_mac: dict[str, FirewallaStaConnection] = {}
+        ap_counts: dict[str, int] = {}
+        ap_band_counts: dict[str, dict[str, int]] = {}
+        ssid_counts: dict[str, int] = {}
+        has_sta_data = False
+
+        raw_hosts = self._last_payload.get(_RAW_HOSTS_KEY)
+        if isinstance(raw_hosts, list):
+            for raw_host in raw_hosts:
+                if not isinstance(raw_host, dict):
+                    continue
+                raw_mac = _as_str(raw_host.get(_RAW_MAC_KEY))
+                if raw_mac is None:
+                    continue
+                raw_sta = raw_host.get(_RAW_STA_INFO_KEY)
+                if not isinstance(raw_sta, dict) or not raw_sta:
+                    continue
+
+                has_sta_data = True
+                mac = dr.format_mac(raw_mac)
+                if not mac:
+                    continue
+
+                ap_asset_id = self._resolve_ap_asset_id(
+                    _as_str(raw_sta.get(_RAW_ASSET_UID_KEY))
+                )
+                ap = self.get_access_point(ap_asset_id) if ap_asset_id else None
+                ssid = _as_str(raw_sta.get(_RAW_SSID_KEY))
+                band = _as_str(raw_sta.get(_RAW_BAND_KEY))
+                channel = _as_int(raw_sta.get(_RAW_CHANNEL_KEY))
+                if channel is not None and channel <= 0:
+                    channel = None
+                tx_rate = _as_int(raw_sta.get(_RAW_TX_RATE_KEY))
+                if tx_rate is not None and tx_rate < 0:
+                    tx_rate = None
+                rx_rate = _as_int(raw_sta.get(_RAW_RX_RATE_KEY))
+                if rx_rate is not None and rx_rate < 0:
+                    rx_rate = None
+
+                conn = FirewallaStaConnection(
+                    mac=mac,
+                    ap_asset_id=ap_asset_id,
+                    ap_name=ap.name if ap is not None else None,
+                    ssid=ssid,
+                    band=band,
+                    channel=channel,
+                    rssi=_as_int(raw_sta.get(_RAW_RSSI_KEY)),
+                    snr=_as_int(raw_sta.get(_RAW_SNR_KEY)),
+                    tx_rate=tx_rate,
+                    rx_rate=rx_rate,
+                )
+                connections.append(conn)
+                by_mac[mac] = conn
+
+                if ap_asset_id is not None:
+                    ap_counts[ap_asset_id] = ap_counts.get(ap_asset_id, 0) + 1
+                    if band is not None:
+                        band_map = ap_band_counts.setdefault(ap_asset_id, {})
+                        band_map[band] = band_map.get(band, 0) + 1
+                if ssid is not None:
+                    ssid_counts[ssid] = ssid_counts.get(ssid, 0) + 1
+
+        self._sta_connections = tuple(connections)
+        self._sta_by_mac = by_mac
+        self._sta_client_counts_by_ap = ap_counts
+        self._sta_band_client_counts_by_ap = ap_band_counts
+        self._ssid_client_counts = ssid_counts
+        self._has_sta_data = has_sta_data
 
     def get_access_point(self, asset_id: str) -> FirewallaAccessPoint | None:
         """Resolve one access point by its asset ID (MAC)."""
@@ -369,32 +883,38 @@ class FirewallaWirelessManager(FirewallaBaseManager):
         return None
 
     def _build_ap_client_counts(self) -> dict[str, int]:
-        """Return a per-AP client count map from the switchTopology tree."""
+        """Return a per-AP client count map from switchTopology, else staInfo."""
         raw_switch_topology = self._last_payload.get(_RAW_SWITCH_TOPOLOGY_KEY)
-        if not isinstance(raw_switch_topology, dict):
-            return {}
-        raw_info = raw_switch_topology.get("info")
-        if not isinstance(raw_info, dict):
-            return {}
-        raw_tree = raw_info.get("tree")
-        if not isinstance(raw_tree, list):
+        if isinstance(raw_switch_topology, dict):
+            raw_info = raw_switch_topology.get("info")
+            if isinstance(raw_info, dict):
+                raw_tree = raw_info.get("tree")
+                if isinstance(raw_tree, list) and raw_tree:
+                    counts: dict[str, int] = {}
+
+                    def walk(node: object, ap_mac: str | None) -> None:
+                        if not isinstance(node, dict):
+                            return
+                        node_type = node.get(_RAW_TYPE_KEY)
+                        if node_type == _RAW_AP_TYPE_KEY:
+                            raw_mac = node.get(_RAW_MAC_KEY)
+                            if isinstance(raw_mac, str):
+                                ap_mac = self._resolve_ap_asset_id(raw_mac) or raw_mac
+                        elif node_type == _RAW_DEVICE_TYPE_KEY and ap_mac is not None:
+                            counts[ap_mac] = counts.get(ap_mac, 0) + 1
+                        for child in node.get(_RAW_CHILDREN_KEY, []):
+                            walk(child, ap_mac)
+
+                    for root in raw_tree:
+                        walk(root, None)
+                    return counts
+
+        if not self._access_points_live and not self._has_sta_data:
             return {}
 
-        counts: dict[str, int] = {}
-
-        def walk(node: object, ap_mac: str | None) -> None:
-            if not isinstance(node, dict):
-                return
-            node_type = node.get(_RAW_TYPE_KEY)
-            if node_type == _RAW_AP_TYPE_KEY:
-                ap_mac = node.get("mac") if isinstance(node.get("mac"), str) else ap_mac
-            elif node_type == _RAW_DEVICE_TYPE_KEY and ap_mac is not None:
-                counts[ap_mac] = counts.get(ap_mac, 0) + 1
-            for child in node.get(_RAW_CHILDREN_KEY, []):
-                walk(child, ap_mac)
-
-        for root in raw_tree:
-            walk(root, None)
+        counts = dict(self._sta_client_counts_by_ap)
+        for asset_id in self._access_points_live:
+            counts.setdefault(asset_id, 0)
         return counts
 
     def build_ap_status(self, asset_id: str) -> FirewallaAccessPointStatus | None:
@@ -402,20 +922,32 @@ class FirewallaWirelessManager(FirewallaBaseManager):
         ap = self.get_access_point(asset_id)
         if ap is None:
             return None
+        live = self.get_access_point_live(asset_id)
         return FirewallaAccessPointStatus(
             asset_id=ap.asset_id,
             name=ap.name,
             model=ap.model,
             channel_5g=ap.channel_5g,
             channel_2g=ap.channel_2g,
+            channel_6g=ap.channel_6g,
             led=ap.led,
             tx_power=ap.tx_power,
+            tx_power_by_band=dict(ap.tx_power_by_band),
+            channel_width_by_band=(
+                dict(live.width_by_band) if live is not None else {}
+            ),
             country=ap.country,
             mesh_mode=ap.mesh_mode,
             timezone=ap.timezone,
             pause_wifi=ap.pause_wifi,
             disable_acl=ap.disable_acl,
             client_count=ap.client_count,
+            firmware_version=(live.firmware_version if live is not None else None),
+            backhaul_state=(live.backhaul_state if live is not None else None),
+            healthy_since=(live.healthy_since if live is not None else None),
+            upstream_rssi=(live.upstream_rssis if live is not None else None),
+            upstream_rx_rate=(live.upstream_rx_rates if live is not None else None),
+            upstream_tx_rate=(live.upstream_tx_rates if live is not None else None),
         )
 
     def get_wireless_connections(self) -> tuple[FirewallaWirelessConnection, ...]:

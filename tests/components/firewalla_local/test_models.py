@@ -3,6 +3,7 @@
 import pytest
 
 from custom_components.firewalla_local.models import (
+    FirewallaAccessPointStatus,
     FirewallaAlarm,
     FirewallaNetworkKind,
     FirewallaNetworkSegment,
@@ -536,3 +537,39 @@ def test_is_paused_covers_timed_and_indefinite_pauses(
     assert rule.is_paused is expected_paused
     assert rule.pause_until == expected_pause_until
     assert (rule.pause_remaining_seconds is not None) is expects_countdown
+
+
+def test_access_point_status_defaults_and_live_fields() -> None:
+    """Test FirewallaAccessPointStatus preserves defaults and carries live fields."""
+    minimal = FirewallaAccessPointStatus(asset_id="02:00:00:00:01:01")
+    assert minimal.channel_6g is None
+    assert minimal.tx_power_by_band == {}
+    assert minimal.channel_width_by_band == {}
+    assert minimal.firmware_version is None
+    assert minimal.backhaul_state is None
+    assert minimal.healthy_since is None
+    assert minimal.upstream_rssi is None
+    assert minimal.upstream_rx_rate is None
+    assert minimal.upstream_tx_rate is None
+
+    populated = FirewallaAccessPointStatus(
+        asset_id="02:00:00:00:01:01",
+        channel_6g="5",
+        tx_power_by_band={"2g": 12, "5g": 16, "6g": 20},
+        channel_width_by_band={"2g": 20, "5g": 80, "6g": 160},
+        firmware_version="1.2.3",
+        backhaul_state="wired",
+        healthy_since=1700000000.0,
+        upstream_rssi=(-58,),
+        upstream_rx_rate=(866,),
+        upstream_tx_rate=(780,),
+    )
+    assert populated.channel_6g == "5"
+    assert populated.tx_power_by_band == {"2g": 12, "5g": 16, "6g": 20}
+    assert populated.channel_width_by_band == {"2g": 20, "5g": 80, "6g": 160}
+    assert populated.firmware_version == "1.2.3"
+    assert populated.backhaul_state == "wired"
+    assert populated.healthy_since == 1700000000.0
+    assert populated.upstream_rssi == (-58,)
+    assert populated.upstream_rx_rate == (866,)
+    assert populated.upstream_tx_rate == (780,)
