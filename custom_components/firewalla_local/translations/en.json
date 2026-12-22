@@ -1170,6 +1170,48 @@
             }
           }
         }
+      },
+      "ssid_clients": {
+        "name": "{ssid_name} clients",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ssid_clients": "Shows the number of wireless clients connected to this SSID across all access points"
+            }
+          }
+        }
+      },
+      "ssid_tx_bytes": {
+        "name": "{ssid_name} transmitted",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ssid_traffic": "Shows cumulative traffic reported by access-point wireless interfaces for this SSID"
+            }
+          }
+        }
+      },
+      "ssid_rx_bytes": {
+        "name": "{ssid_name} received",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ssid_traffic": "Shows cumulative traffic reported by access-point wireless interfaces for this SSID"
+            }
+          }
+        }
       }
     },
     "switch": {

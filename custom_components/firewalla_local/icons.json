@@ -56,6 +56,15 @@
       },
       "ap_uplink_speed": {
         "default": "mdi:ethernet"
+      },
+      "ssid_clients": {
+        "default": "mdi:account-multiple"
+      },
+      "ssid_tx_bytes": {
+        "default": "mdi:upload"
+      },
+      "ssid_rx_bytes": {
+        "default": "mdi:download"
       }
     },
     "switch": {

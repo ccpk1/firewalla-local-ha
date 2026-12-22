@@ -14,6 +14,7 @@ from homeassistant.const import (
     PERCENTAGE,
     EntityCategory,
     UnitOfDataRate,
+    UnitOfInformation,
     UnitOfTemperature,
     UnitOfTime,
 )
@@ -76,6 +77,9 @@ from .const import (
     TRANS_KEY_ENTITY_SENSOR_AP_RADIO_TEMPERATURE,
     TRANS_KEY_ENTITY_SENSOR_AP_UPLINK_SPEED,
     TRANS_KEY_ENTITY_SENSOR_AP_UPTIME,
+    TRANS_KEY_ENTITY_SENSOR_SSID_CLIENTS,
+    TRANS_KEY_ENTITY_SENSOR_SSID_RX_BYTES,
+    TRANS_KEY_ENTITY_SENSOR_SSID_TX_BYTES,
     TRANS_KEY_ENTITY_SENSOR_WAN_INTERNET_QUALITY_LATENCY,
     TRANS_KEY_ENTITY_SENSOR_WAN_INTERNET_QUALITY_PACKET_LOSS,
     TRANS_KEY_ENTITY_SENSOR_WAN_SPEED_TEST_DOWNLOAD,
@@ -93,15 +97,19 @@ from .const import (
     TRANS_KEY_PURPOSE_AP_UPTIME,
     TRANS_KEY_PURPOSE_INTERNET_QUALITY,
     TRANS_KEY_PURPOSE_SPEED_TEST,
+    TRANS_KEY_PURPOSE_SSID_CLIENTS,
+    TRANS_KEY_PURPOSE_SSID_TRAFFIC,
     TRANS_KEY_PURPOSE_WATCHED_USER_USAGE,
     TRANS_PLACEHOLDER_BAND,
+    TRANS_PLACEHOLDER_SSID_NAME,
     TRANS_PLACEHOLDER_WAN_NAME,
 )
-from .coordinator import FirewallaConfigEntry
+from .coordinator import FirewallaConfigEntry, get_enabled_ssid_entities
 from .entity import FirewallaEntity
 from .managers.wireless_manager import (
     FirewallaAccessPoint,
     FirewallaAccessPointLive,
+    FirewallaSsidProfile,
 )
 from .models import (
     FirewallaInternetQualitySample,
@@ -174,11 +182,23 @@ async def async_setup_entry(
                     )
                 )
 
+    ssid_entities: list[SensorEntity] = []
+    if get_enabled_ssid_entities(entry.options):
+        for profile in entry.runtime_data.wireless_manager.get_ssid_profiles():
+            ssid_entities.extend(
+                (
+                    FirewallaSsidClientsSensor(entry, profile.profile_uuid),
+                    FirewallaSsidTransmittedSensor(entry, profile.profile_uuid),
+                    FirewallaSsidReceivedSensor(entry, profile.profile_uuid),
+                )
+            )
+
     async_add_entities(
         [
             FirewallaAlarmCountSensor(entry),
             *speed_test_entities,
             *ap_entities,
+            *ssid_entities,
             *[
                 FirewallaWatchedUserTodayUsageSensor(entry, user_id)
                 for user_id in (
@@ -974,3 +994,135 @@ class FirewallaAccessPointUplinkSpeedSensor(_FirewallaAccessPointLiveSensor):
         """Return the AP uplink speed in Mbps."""
         live = self._ap_live
         return live.uplink_speed_mbps if live is not None else None
+
+
+class _FirewallaSsidSensor(FirewallaEntity, SensorEntity):
+    """Shared base for disabled-by-default per-SSID sensors."""
+
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(
+        self,
+        entry: FirewallaConfigEntry,
+        profile_uuid: str,
+        *,
+        metric: str,
+        translation_key: str,
+        purpose_key: str,
+    ) -> None:
+        """Initialize one SSID sensor."""
+        super().__init__(entry, entry.runtime_data.coordinator)
+        self._profile_uuid = profile_uuid
+        self._purpose_key = purpose_key
+        self._attr_translation_key = translation_key
+        self._update_translation_placeholders()
+        self._attr_unique_id = self.integration_manager.build_entity_unique_id(
+            object_id=f"ssid_{profile_uuid}_{metric}",
+            suffix=ENTITY_SUFFIX_SENSOR,
+        )
+
+    @property
+    def _profile(self) -> FirewallaSsidProfile | None:
+        """Return the current SSID profile view for this sensor."""
+        return self.wireless_manager.resolve_ssid_profile(self._profile_uuid)
+
+    def _update_translation_placeholders(self) -> None:
+        """Refresh name placeholders from the latest SSID profile view."""
+        profile = self._profile
+        self._attr_translation_placeholders = {
+            TRANS_PLACEHOLDER_SSID_NAME: (
+                profile.display_name if profile is not None else self._profile_uuid
+            )
+        }
+        self.__dict__.pop("name", None)
+
+    def _handle_coordinator_update(self) -> None:
+        """Refresh dynamic placeholders before writing updated state."""
+        self._update_translation_placeholders()
+        super()._handle_coordinator_update()
+
+    @property
+    def available(self) -> bool:
+        """Return whether the SSID profile is present in the runtime payload."""
+        return super().available and self._profile is not None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        """Return bounded metadata attributes."""
+        return self.build_state_attributes(self._purpose_key)
+
+
+class FirewallaSsidClientsSensor(_FirewallaSsidSensor):
+    """Expose connected wireless clients for one SSID across all APs."""
+
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, entry: FirewallaConfigEntry, profile_uuid: str) -> None:
+        """Initialize one SSID client-count sensor."""
+        super().__init__(
+            entry,
+            profile_uuid,
+            metric="clients",
+            translation_key=TRANS_KEY_ENTITY_SENSOR_SSID_CLIENTS,
+            purpose_key=TRANS_KEY_PURPOSE_SSID_CLIENTS,
+        )
+
+    @property
+    def native_value(self) -> int | None:
+        """Return the staInfo client count for this SSID, or None when unknown."""
+        profile = self._profile
+        if profile is None or profile.ssid is None:
+            return None
+        return self.wireless_manager.get_ssid_client_count(profile.ssid)
+
+
+class FirewallaSsidTransmittedSensor(_FirewallaSsidSensor):
+    """Expose AP-side transmitted bytes for one SSID across all AP interfaces."""
+
+    _attr_device_class = SensorDeviceClass.DATA_SIZE
+    _attr_native_unit_of_measurement = UnitOfInformation.BYTES
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+
+    def __init__(self, entry: FirewallaConfigEntry, profile_uuid: str) -> None:
+        """Initialize one SSID transmitted-bytes sensor."""
+        super().__init__(
+            entry,
+            profile_uuid,
+            metric="tx_bytes",
+            translation_key=TRANS_KEY_ENTITY_SENSOR_SSID_TX_BYTES,
+            purpose_key=TRANS_KEY_PURPOSE_SSID_TRAFFIC,
+        )
+
+    @property
+    def native_value(self) -> int | None:
+        """Return summed AP txBytes for this SSID, or None when unavailable."""
+        profile = self._profile
+        if profile is None or profile.ssid is None:
+            return None
+        return self.wireless_manager.get_ssid_tx_bytes(profile.ssid)
+
+
+class FirewallaSsidReceivedSensor(_FirewallaSsidSensor):
+    """Expose AP-side received bytes for one SSID across all AP interfaces."""
+
+    _attr_device_class = SensorDeviceClass.DATA_SIZE
+    _attr_native_unit_of_measurement = UnitOfInformation.BYTES
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+
+    def __init__(self, entry: FirewallaConfigEntry, profile_uuid: str) -> None:
+        """Initialize one SSID received-bytes sensor."""
+        super().__init__(
+            entry,
+            profile_uuid,
+            metric="rx_bytes",
+            translation_key=TRANS_KEY_ENTITY_SENSOR_SSID_RX_BYTES,
+            purpose_key=TRANS_KEY_PURPOSE_SSID_TRAFFIC,
+        )
+
+    @property
+    def native_value(self) -> int | None:
+        """Return summed AP rxBytes for this SSID, or None when unavailable."""
+        profile = self._profile
+        if profile is None or profile.ssid is None:
+            return None
+        return self.wireless_manager.get_ssid_rx_bytes(profile.ssid)

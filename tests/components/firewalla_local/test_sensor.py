@@ -13,6 +13,7 @@ from homeassistant.const import (
     STATE_UNKNOWN,
     EntityCategory,
     UnitOfDataRate,
+    UnitOfInformation,
     UnitOfTemperature,
     UnitOfTime,
 )
@@ -83,6 +84,7 @@ from custom_components.firewalla_local.const import (
     ATTR_WATCHED_USER_UNIQUE_USAGE_TODAY,
     CONF_AID,
     CONF_EID,
+    CONF_ENABLE_SSID_ENTITIES,
     CONF_GID,
     CONF_HOST,
     CONF_LICENSE,
@@ -1568,3 +1570,227 @@ async def test_ap_sensors_absent_when_no_aps(hass: HomeAssistant) -> None:
         for e in er.async_get(hass).entities.values()
         if e.domain == "sensor" and "_ap_" in e.unique_id
     ] == []
+
+
+async def test_ssid_sensors_disabled_by_default_summed_and_reconciled(
+    hass: HomeAssistant,
+) -> None:
+    """Test per-SSID sensors are gated, disabled, summed, and reconciled."""
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "AP1"},
+                    },
+                    "02:00:00:00:02:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "AP2"},
+                    },
+                },
+                "profile": {
+                    "ssid-uuid-1": {"ssid": "TestNet", "band": "2.4g+5g+6g"},
+                    "ssid-uuid-2": {"ssid": "TestGuest", "band": "2.4g"},
+                },
+            }
+        },
+        "assets": {
+            "02:00:00:00:01:01": {
+                "aps": {
+                    "ath0": {
+                        "ssid": "TestNet",
+                        "band": "2g",
+                        "txBytes": 1200,
+                        "rxBytes": 800,
+                    },
+                    "ath2": {
+                        "ssid": "TestNet",
+                        "band": "6g",
+                        "txBytes": 5000,
+                        "rxBytes": 7000,
+                    },
+                }
+            },
+            "02:00:00:00:02:01": {
+                "aps": {
+                    "ath0": {
+                        "ssid": "TestNet",
+                        "band": "2g",
+                        "txBytes": 300,
+                        "rxBytes": 400,
+                    },
+                    "ath1": {
+                        "ssid": "TestGuest",
+                        "band": "2g",
+                        "txBytes": 50,
+                        "rxBytes": 90,
+                    },
+                }
+            },
+        },
+        "hosts": [
+            {
+                "mac": "02:00:00:00:AA:01",
+                "staInfo": {"assetUID": "02:00:00:00:01:01", "ssid": "TestNet"},
+            },
+            {
+                "mac": "02:00:00:00:AA:02",
+                "staInfo": {"assetUID": "02:00:00:00:02:01", "ssid": "TestNet"},
+            },
+        ],
+    }
+
+    # Gate off: no SSID sensors created.
+    disabled_entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-disabled",
+        title="Firewalla Disabled",
+        data={
+            CONF_LICENSE: "license-disabled",
+            CONF_HOST: "192.168.200.2",
+            CONF_GID: "gid-2",
+            CONF_EID: "eid-2",
+            CONF_AID: "aid-2",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={CONF_ENABLE_SSID_ENTITIES: False},
+    )
+    disabled_entry.add_to_hass(hass)
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(disabled_entry.entry_id)
+        await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    assert not any(
+        e.unique_id.startswith(f"{disabled_entry.entry_id}_ssid_")
+        for e in registry.entities.values()
+    )
+
+    # Gate on: created on router device, disabled by default.
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={CONF_ENABLE_SSID_ENTITIES: True},
+    )
+    entry.add_to_hass(hass)
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    system_entry = next(
+        e
+        for e in registry.entities.values()
+        if e.unique_id == f"{entry.entry_id}_system_status_binary_sensor"
+    )
+    clients_entry = next(
+        e
+        for e in registry.entities.values()
+        if e.unique_id == f"{entry.entry_id}_ssid_ssid-uuid-1_clients_sensor"
+    )
+    tx_entry = next(
+        e
+        for e in registry.entities.values()
+        if e.unique_id == f"{entry.entry_id}_ssid_ssid-uuid-1_tx_bytes_sensor"
+    )
+    rx_entry = next(
+        e
+        for e in registry.entities.values()
+        if e.unique_id == f"{entry.entry_id}_ssid_ssid-uuid-1_rx_bytes_sensor"
+    )
+    guest_clients_entry = next(
+        e
+        for e in registry.entities.values()
+        if e.unique_id == f"{entry.entry_id}_ssid_ssid-uuid-2_clients_sensor"
+    )
+
+    for ssid_entry in (clients_entry, tx_entry, rx_entry, guest_clients_entry):
+        assert ssid_entry.disabled_by == RegistryEntryDisabler.INTEGRATION
+        assert ssid_entry.entity_category is None
+        assert ssid_entry.device_id == system_entry.device_id
+
+    # Enable TestNet SSID sensors and reload to verify summed values and metadata.
+    for ssid_entry in (clients_entry, tx_entry, rx_entry):
+        registry.async_update_entity(ssid_entry.entity_id, disabled_by=None)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    clients_state = hass.states.get(clients_entry.entity_id)
+    tx_state = hass.states.get(tx_entry.entity_id)
+    rx_state = hass.states.get(rx_entry.entity_id)
+    assert clients_state is not None
+    assert clients_state.name == "Firewalla TestNet clients"
+    assert clients_state.state == "2"
+    assert clients_state.attributes["state_class"] == "measurement"
+
+    assert tx_state is not None
+    assert tx_state.name == "Firewalla TestNet transmitted"
+    assert tx_state.state == "6500"
+    assert tx_state.attributes["device_class"] == "data_size"
+    assert tx_state.attributes["unit_of_measurement"] == UnitOfInformation.BYTES
+    assert tx_state.attributes["state_class"] == "total_increasing"
+
+    assert rx_state is not None
+    assert rx_state.name == "Firewalla TestNet received"
+    assert rx_state.state == "8200"
+    assert rx_state.attributes["device_class"] == "data_size"
+    assert rx_state.attributes["unit_of_measurement"] == UnitOfInformation.BYTES
+    assert rx_state.attributes["state_class"] == "total_increasing"
+
+    # D12 reconcile: keep ssid-uuid-1, remove ssid-uuid-2.
+    await entry.runtime_data.integration_manager.async_reconcile_ssid_entities(
+        ("ssid-uuid-1",)
+    )
+    assert registry.async_get(clients_entry.entity_id) is not None
+    assert registry.async_get(tx_entry.entity_id) is not None
+    assert registry.async_get(rx_entry.entity_id) is not None
+    assert registry.async_get("binary_sensor.firewalla_ssid_testnet_status") is not None
+    assert registry.async_get("switch.firewalla_ssid_testnet") is not None
+    assert registry.async_get(guest_clients_entry.entity_id) is None
+    assert registry.async_get("binary_sensor.firewalla_ssid_testguest_status") is None
+    assert registry.async_get("switch.firewalla_ssid_testguest") is None
+
+    # Reconciling empty tuple removes all SSID entities.
+    await entry.runtime_data.integration_manager.async_reconcile_ssid_entities(())
+    assert registry.async_get(clients_entry.entity_id) is None
+    assert registry.async_get(tx_entry.entity_id) is None
+    assert registry.async_get(rx_entry.entity_id) is None

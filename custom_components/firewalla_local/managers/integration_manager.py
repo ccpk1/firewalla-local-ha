@@ -2779,21 +2779,12 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
     ) -> None:
         """Remove stale SSID registry entries when profiles disappear."""
         entity_registry = er.async_get(self.coordinator.hass)
-        expected_unique_ids = {
+        expected_prefixes = tuple(
             self.build_entity_unique_id(
                 object_id=f"ssid_{profile_uuid}",
-                suffix=ENTITY_SUFFIX_BINARY_SENSOR,
+                suffix="",
             )
             for profile_uuid in profile_uuids
-        }
-        expected_unique_ids.update(
-            {
-                self.build_entity_unique_id(
-                    object_id=f"ssid_{profile_uuid}",
-                    suffix=ENTITY_SUFFIX_SWITCH,
-                )
-                for profile_uuid in profile_uuids
-            }
         )
 
         for entity_entry in er.async_entries_for_config_entry(
@@ -2804,7 +2795,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 continue
             if "_ssid_" not in entity_entry.unique_id:
                 continue
-            if entity_entry.unique_id in expected_unique_ids:
+            if entity_entry.unique_id.startswith(expected_prefixes):
                 continue
 
             entity_registry.async_remove(entity_entry.entity_id)
