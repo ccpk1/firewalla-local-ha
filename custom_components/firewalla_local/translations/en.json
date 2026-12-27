@@ -483,6 +483,9 @@
               "purpose_watched_device_connectivity": "Shows whether the selected watched device is currently present and online"
             }
           },
+          "monitoring": {
+            "name": "Monitoring"
+          },
           "connection_type": {
             "name": "Connection type"
           },
@@ -1365,6 +1368,12 @@
     },
     "set_host_membership_failed": {
       "message": "The integration could not update the host membership. Check the Firewalla connection and try again."
+    },
+    "set_host_emergency_access_failed": {
+      "message": "The integration could not update the host emergency access. Check the Firewalla connection and try again."
+    },
+    "set_host_monitoring_failed": {
+      "message": "The integration could not update the host monitoring setting. Check the Firewalla connection and try again."
     },
     "set_host_notify_failed": {
       "message": "The integration could not update the host notification setting. Check the Firewalla connection and try again."
@@ -2285,6 +2294,78 @@
         "refresh": {
           "name": "Refresh first",
           "description": "Optional. Defaults to true. Refresh the Firewalla runtime before resolving the host selector and sending the notification-setting change."
+        },
+        "config_entry_id": {
+          "name": "Config entry ID (Optional)",
+          "description": "Use this if you have more than one Firewalla setup. It targets one specific setup."
+        },
+        "config_entry_name": {
+          "name": "Config entry name (Optional)",
+          "description": "Use this if you have more than one Firewalla setup and they each have unique names. If names repeat, use Config Entry ID."
+        }
+      }
+    },
+    "set_host_monitoring": {
+      "name": "Set host monitoring",
+      "description": "Turn the selected host's Monitoring setting on or off. When monitoring is off, Firewalla stops applying rules to the host and stops tracking it.",
+      "fields": {
+        "enabled": {
+          "name": "Enabled",
+          "description": "Required. Turn the selected host's Monitoring setting on or off. Off means Firewalla stops applying rules to the host and stops tracking it."
+        },
+        "host_mac": {
+          "name": "Host MAC (Optional)",
+          "description": "Use the Firewalla host MAC for deterministic automations."
+        },
+        "host_name": {
+          "name": "Host name (Optional)",
+          "description": "Use the current Firewalla host display name or full host label for interactive use."
+        },
+        "host_id": {
+          "name": "Host ID (Optional)",
+          "description": "Alternate host identity selector. It currently resolves to the same normalized Firewalla host identity as the host MAC."
+        },
+        "refresh": {
+          "name": "Refresh first",
+          "description": "Optional. Defaults to false. Refresh the Firewalla runtime before resolving the host selector and sending the monitoring change."
+        },
+        "config_entry_id": {
+          "name": "Config entry ID (Optional)",
+          "description": "Use this if you have more than one Firewalla setup. It targets one specific setup."
+        },
+        "config_entry_name": {
+          "name": "Config entry name (Optional)",
+          "description": "Use this if you have more than one Firewalla setup and they each have unique names. If names repeat, use Config Entry ID."
+        }
+      }
+    },
+    "set_host_emergency_access": {
+      "name": "Set host emergency access",
+      "description": "Turn Emergency Access on or off for the selected host, as in the Firewalla app. While it is on, Firewalla applies none of the host's rules. With minutes, the Firewalla box turns it off by itself when the time is up.",
+      "fields": {
+        "enabled": {
+          "name": "Enabled",
+          "description": "Required. True turns Emergency Access on, so none of the host's rules apply; false turns it off and clears any timer."
+        },
+        "minutes": {
+          "name": "Minutes (Optional)",
+          "description": "With enabled true, how long Emergency Access lasts before the box turns it off. Leave it out for no time limit."
+        },
+        "host_mac": {
+          "name": "Host MAC (Optional)",
+          "description": "Use the Firewalla host MAC for deterministic automations."
+        },
+        "host_name": {
+          "name": "Host name (Optional)",
+          "description": "Use the current Firewalla host display name or full host label for interactive use."
+        },
+        "host_id": {
+          "name": "Host ID (Optional)",
+          "description": "Alternate host identity selector. It currently resolves to the same normalized Firewalla host identity as the host MAC."
+        },
+        "refresh": {
+          "name": "Refresh first",
+          "description": "Optional. Defaults to false. Refresh the Firewalla runtime before resolving the host selector and sending the emergency access change."
         },
         "config_entry_id": {
           "name": "Config entry ID (Optional)",

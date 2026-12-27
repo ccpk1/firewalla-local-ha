@@ -252,6 +252,9 @@ _RAW_HOST_FEEDBACK_KEY: Final = "feedback"
 _RAW_HOST_TYPE_KEY: Final = "type"
 _RAW_HOST_CUSTOMIZE_DOMAIN_NAME_KEY: Final = "customizeDomainName"
 _RAW_HOST_VPN_CLIENT_KEY: Final = "vpnClient"
+_RAW_HOST_MONITOR_KEY: Final = "monitor"
+_RAW_HOST_ACL_KEY: Final = "acl"
+_RAW_HOST_ACL_TIMER_KEY: Final = "aclTimer"
 _RAW_HOST_STATE_KEY: Final = "state"
 _RAW_HOST_PROFILE_ID_KEY: Final = "profileId"
 _RAW_USER_AFFILIATED_TAG_KEY: Final = "affiliatedTag"
@@ -2265,6 +2268,45 @@ class FirewallaApiClient:
             return None
         return ", ".join(dict.fromkeys(resolved_types))
 
+    def _resolve_host_monitoring(self, raw_host: dict[str, object]) -> bool | None:
+        """Resolve the app's per-host Monitoring toggle from the host policy.
+
+        The box writes `policy.monitor` only once monitoring has been changed, and
+        it treats an absent key as monitored, so a missing key or a missing policy
+        resolves to True. A value present but unreadable resolves to None rather
+        than to the default, because it is not an absent key.
+        """
+        raw_policy = raw_host.get(_RAW_HOST_POLICY_KEY)
+        if not isinstance(raw_policy, dict) or _RAW_HOST_MONITOR_KEY not in raw_policy:
+            return True
+        return self._coerce_boolish(raw_policy[_RAW_HOST_MONITOR_KEY])
+
+    def _resolve_host_emergency_access(
+        self, raw_host: dict[str, object]
+    ) -> tuple[bool | None, int | None]:
+        """Resolve the app's per-host Emergency Access from the host policy.
+
+        Emergency Access is `policy.acl: false`; the box enforces rules on a host
+        unless `acl` is false, so a missing key or policy means it is off. A timed
+        one also carries `aclTimer: {state: true, time: <epoch s>}`, the moment the
+        box turns `acl` back on by itself.
+        """
+        raw_policy = raw_host.get(_RAW_HOST_POLICY_KEY)
+        if not isinstance(raw_policy, dict) or _RAW_HOST_ACL_KEY not in raw_policy:
+            return False, None
+        acl = self._coerce_boolish(raw_policy[_RAW_HOST_ACL_KEY])
+        if acl is None:
+            return None, None
+        if acl:
+            return False, None
+        timer = raw_policy.get(_RAW_HOST_ACL_TIMER_KEY)
+        until: int | None = None
+        if isinstance(timer, dict) and self._coerce_boolish(timer.get("state")):
+            raw_time = timer.get("time")
+            if isinstance(raw_time, (int, float)) and not isinstance(raw_time, bool):
+                until = int(raw_time) if raw_time > 0 else None
+        return True, until
+
     def _normalize_host_vpn_client(
         self, raw_host: dict[str, object]
     ) -> FirewallaHostVpnClient | None:
@@ -2438,6 +2480,9 @@ class FirewallaApiClient:
                 interface_id, network_lookup
             )
             download_bytes, upload_bytes = self._resolve_host_flow_bytes(flowsummary)
+            emergency_access, emergency_access_until = (
+                self._resolve_host_emergency_access(raw_host)
+            )
             normalized_hosts.append(
                 FirewallaHostRuntime(
                     mac=host_mac,
@@ -2467,6 +2512,9 @@ class FirewallaApiClient:
                     vpn_client=self._normalize_host_vpn_client(raw_host),
                     group_ids=self._sorted_raw_ids(raw_host.get("tags")),
                     user_ids=self._sorted_raw_ids(raw_host.get(_RAW_USER_TAGS_KEY)),
+                    monitoring=self._resolve_host_monitoring(raw_host),
+                    emergency_access=emergency_access,
+                    emergency_access_until=emergency_access_until,
                 )
             )
 
