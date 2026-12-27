@@ -1249,6 +1249,9 @@
     "host_not_found": {
       "message": "No Firewalla host matched the requested selector. Check the host ID, MAC, or name and try again."
     },
+    "host_policy_not_supported": {
+      "message": "The selected host is a VPN peer, so its policy settings cannot be changed. Select a host with a MAC address."
+    },
     "host_reservation_ipv4_conflict": {
       "message": "Provide reserved IPv4 only when the reservation mode is static."
     },

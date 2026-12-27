@@ -698,6 +698,7 @@ TRANS_KEY_EXCEPTION_INVALID_DURATION: Final = "invalid_duration"
 TRANS_KEY_EXCEPTION_MULTIPLE_ENTRIES_LOADED: Final = "multiple_entries_loaded"
 TRANS_KEY_EXCEPTION_HOST_NAME_AMBIGUOUS: Final = "host_name_ambiguous"
 TRANS_KEY_EXCEPTION_HOST_NOT_FOUND: Final = "host_not_found"
+TRANS_KEY_EXCEPTION_HOST_POLICY_NOT_SUPPORTED: Final = "host_policy_not_supported"
 TRANS_KEY_EXCEPTION_HOST_RESERVATION_IPV4_CONFLICT: Final = (
     "host_reservation_ipv4_conflict"
 )

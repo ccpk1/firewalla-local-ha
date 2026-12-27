@@ -185,6 +185,7 @@ from .const import (
     TRANS_KEY_EXCEPTION_FLOW_REPORT_SCOPE_NOT_FOUND,
     TRANS_KEY_EXCEPTION_HOST_NAME_AMBIGUOUS,
     TRANS_KEY_EXCEPTION_HOST_NOT_FOUND,
+    TRANS_KEY_EXCEPTION_HOST_POLICY_NOT_SUPPORTED,
     TRANS_KEY_EXCEPTION_HOST_REQUIRED,
     TRANS_KEY_EXCEPTION_HOST_RESERVATION_IPV4_CONFLICT,
     TRANS_KEY_EXCEPTION_HOST_RESERVATION_IPV4_IN_USE,
@@ -330,7 +331,7 @@ from .models import (
     format_policy_rule_name,
 )
 from .utils.duration import parse_duration_to_seconds
-from .utils.host_activity import is_host_online
+from .utils.host_activity import is_host_online, is_vpn_peer
 from .utils.mac import normalize_mac_address
 from .utils.network import wan_health_by_interface, wan_role
 from .utils.selectors import (
@@ -5856,6 +5857,11 @@ async def _async_handle_set_host_policy_toggle(
     )
     assert host is not None
 
+    if is_vpn_peer(host):
+        raise _service_validation_error(
+            translation_key=TRANS_KEY_EXCEPTION_HOST_POLICY_NOT_SUPPORTED,
+        )
+
     enabled = cast(bool, call.data[SERVICE_FIELD_ENABLED])
     policy_value = {policy_key: enabled}
 
@@ -5979,6 +5985,11 @@ async def _async_handle_set_host_emergency_access(
     )
     assert host is not None
 
+    if is_vpn_peer(host):
+        raise _service_validation_error(
+            translation_key=TRANS_KEY_EXCEPTION_HOST_POLICY_NOT_SUPPORTED,
+        )
+
     enabled = cast(bool, call.data[SERVICE_FIELD_ENABLED])
     minutes = cast(int | None, call.data.get(SERVICE_FIELD_MINUTES))
     until = (
@@ -6024,6 +6035,7 @@ async def _async_handle_set_host_emergency_access(
         "emergency_access": {
             "enabled": enabled,
             "until": iso_instant(until) if until else None,
+            "until_timestamp": until,
         },
         "command": {
             "item": "policy",
