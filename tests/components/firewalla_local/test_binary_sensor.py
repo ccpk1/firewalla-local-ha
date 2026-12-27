@@ -1886,3 +1886,61 @@ async def test_ap_status_binary_sensor_removed_when_ap_disappears(
     await entry.runtime_data.integration_manager.async_reconcile_ap_entities(())
 
     assert entity_registry.async_get(entity_id) is None
+
+
+async def test_ap_device_removed_when_ap_disappears(
+    hass: HomeAssistant,
+) -> None:
+    """Test the AP device is removed when the AP disappears from the payload."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_ap_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    device_registry = dr.async_get(hass)
+    entity_registry = er.async_get(hass)
+    integration_manager = entry.runtime_data.integration_manager
+    ap_identifier = integration_manager.build_ap_device_identifier("20:6D:31:71:1D:D0")
+    primary_identifier = integration_manager.build_primary_device_identifier()
+    entity_id = "binary_sensor.main_floor_ap_status"
+    assert (
+        async_get_entry_device(device_registry, ap_identifier, entry.entry_id)
+        is not None
+    )
+    assert entity_registry.async_get(entity_id) is not None
+
+    integration_manager.async_reconcile_ap_devices(())
+    await hass.async_block_till_done()
+
+    assert (
+        async_get_entry_device(device_registry, ap_identifier, entry.entry_id) is None
+    )
+    assert (
+        async_get_entry_device(device_registry, primary_identifier, entry.entry_id)
+        is not None
+    )
+    assert entity_registry.async_get(entity_id) is None

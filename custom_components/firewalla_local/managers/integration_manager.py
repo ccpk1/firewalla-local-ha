@@ -2561,10 +2561,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 for identifier in device.identifiers
             ):
                 continue
-            device_registry.async_update_device(
-                device.id,
-                remove_config_entry_id=self.entry.entry_id,
-            )
+            device_registry.async_remove_device(device.id)
 
     def build_ap_device_identifier(self, asset_id: str) -> tuple[str, str]:
         """Build the stable identifier for one AP7 access-point device."""
@@ -2639,10 +2636,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 for identifier in device.identifiers
             ):
                 continue
-            device_registry.async_update_device(
-                device.id,
-                remove_config_entry_id=self.entry.entry_id,
-            )
+            device_registry.async_remove_device(device.id)
 
     def build_entity_unique_id(self, *, object_id: str, suffix: str) -> str:
         """Build a multi-instance-safe unique ID for one entity surface."""

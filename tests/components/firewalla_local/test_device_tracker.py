@@ -653,3 +653,56 @@ async def test_device_tracker_reenables_integration_disabled_entity(
     tracker_entry = _device_tracker_registry_entry(hass, entry.entry_id)
     assert tracker_entry.disabled_by is None
     assert tracker_entry.entity_id.startswith("device_tracker.")
+
+
+async def test_tracked_client_device_removed_when_tracker_deselected(
+    hass: HomeAssistant,
+) -> None:
+    """Test the tracked-client device is removed when its MAC is deselected."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={
+            CONF_DEVICE_TRACKERS: ["AA:BB:CC:DD:EE:FF"],
+            CONF_DEVICE_TRACKER_AWAY_WINDOW: 15,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    integration_manager = entry.runtime_data.integration_manager
+    primary_identifier = integration_manager.build_primary_device_identifier()
+    entity_registry = er.async_get(hass)
+    tracker_entry = _device_tracker_registry_entry(hass, entry.entry_id)
+    assert _tracked_client_device(hass, entry, "AA:BB:CC:DD:EE:FF") is not None
+
+    integration_manager.async_reconcile_tracked_client_devices((), ())
+    await hass.async_block_till_done()
+
+    assert _tracked_client_device(hass, entry, "AA:BB:CC:DD:EE:FF") is None
+    assert (
+        async_get_entry_device(dr.async_get(hass), primary_identifier, entry.entry_id)
+        is not None
+    )
+    assert entity_registry.async_get(tracker_entry.entity_id) is None
