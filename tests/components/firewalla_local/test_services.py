@@ -152,6 +152,7 @@ from custom_components.firewalla_local.const import (
     SERVICE_UNMUTE_ALARM,
     SERVICE_WAKE_HOST,
     TRANS_KEY_EXCEPTION_DELETE_HOST_CONFIRM_REQUIRED,
+    TRANS_KEY_EXCEPTION_HOST_POLICY_NOT_SUPPORTED,
     TRANS_KEY_EXCEPTION_SET_HOST_EMERGENCY_ACCESS_FAILED,
     TRANS_KEY_EXCEPTION_SET_HOST_MONITORING_FAILED,
     TRANS_KEY_EXCEPTION_SPEED_TEST_WAN_NOT_FOUND,
@@ -11463,8 +11464,11 @@ async def test_vpn_peers_are_measured_against_the_whole_inventory(
     assert [host["online"] for host in peers["hosts"]] == [False, False]
 
 
-def _emergency_access_patches(set_host_policy: AsyncMock, *, at_client: bool = False):
-    """Patch the box read and the host policy write for the emergency access tests."""
+@contextmanager
+def _emergency_access_patches(
+    set_host_policy: AsyncMock, *, at_client: bool = False
+) -> Iterator[None]:
+    """Patch the box read and the host policy write for the host policy tests."""
     target = (
         "custom_components.firewalla_local.api.client."
         "FirewallaApiClient.async_set_host_policy"
@@ -11472,7 +11476,7 @@ def _emergency_access_patches(set_host_policy: AsyncMock, *, at_client: bool = F
         else "custom_components.firewalla_local.managers.integration_manager."
         "FirewallaIntegrationManager.async_set_host_policy"
     )
-    return (
+    with (
         patch(
             "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
             new=AsyncMock(return_value=_runtime_payload()),
@@ -11482,7 +11486,8 @@ def _emergency_access_patches(set_host_policy: AsyncMock, *, at_client: bool = F
             return_value=_monitored_host_snapshot(),
         ),
         patch(target, new=set_host_policy),
-    )
+    ):
+        yield
 
 
 async def _call_emergency_access(
@@ -11503,21 +11508,24 @@ async def _call_emergency_access(
 
 
 @pytest.mark.parametrize(
-    ("fields", "policy", "until"),
+    ("fields", "policy", "until", "until_timestamp"),
     [
         (
             {SERVICE_FIELD_ENABLED: True, SERVICE_FIELD_MINUTES: 30},
             {"acl": False, "aclTimer": {"state": True, "time": 1796188308 + 1800}},
             "2026-12-02T05:41:48+00:00",
+            1796188308 + 1800,
         ),
         (
             {SERVICE_FIELD_ENABLED: True},
             {"acl": False, "aclTimer": {}},
             None,
+            None,
         ),
         (
             {SERVICE_FIELD_ENABLED: False, SERVICE_FIELD_MINUTES: 30},
             {"acl": True, "aclTimer": {}},
+            None,
             None,
         ),
     ],
@@ -11528,6 +11536,7 @@ async def test_set_host_emergency_access_writes_acl_and_timer(
     fields: dict[str, object],
     policy: dict[str, object],
     until: str | None,
+    until_timestamp: int | None,
 ) -> None:
     """Emergency Access is `acl: false`; a timed one adds the box's `aclTimer`.
 
@@ -11537,12 +11546,9 @@ async def test_set_host_emergency_access_writes_acl_and_timer(
     """
     entry = _monitoring_entry(hass)
     set_host_policy = AsyncMock(return_value={"ok": True})
-    box, snapshot, write = _emergency_access_patches(set_host_policy)
 
     with (
-        box,
-        snapshot,
-        write,
+        _emergency_access_patches(set_host_policy),
         patch(
             "custom_components.firewalla_local.services.dt_util.utcnow",
             return_value=datetime.fromtimestamp(1796188308, tz=UTC),
@@ -11558,6 +11564,7 @@ async def test_set_host_emergency_access_writes_acl_and_timer(
     assert response["emergency_access"] == {
         "enabled": fields[SERVICE_FIELD_ENABLED],
         "until": until,
+        "until_timestamp": until_timestamp,
     }
     assert response["command"] == {
         "item": "policy",
@@ -11572,7 +11579,6 @@ async def test_set_host_emergency_access_shows_on_get_hosts_without_a_poll(
     """A write lands on the snapshot, so `get_hosts` agrees before the next poll."""
     entry = _monitoring_entry(hass)
     set_host_policy = AsyncMock(return_value={"ok": True})
-    box, snapshot, write = _emergency_access_patches(set_host_policy, at_client=True)
 
     async def hosts() -> list[tuple[object, object]]:
         result = await hass.services.async_call(
@@ -11593,9 +11599,7 @@ async def test_set_host_emergency_access_shows_on_get_hosts_without_a_poll(
         ]
 
     with (
-        box,
-        snapshot,
-        write,
+        _emergency_access_patches(set_host_policy, at_client=True),
         patch(
             "custom_components.firewalla_local.services.dt_util.utcnow",
             return_value=datetime.fromtimestamp(1796188308, tz=UTC),
@@ -11636,9 +11640,8 @@ async def test_set_host_emergency_access_rejects_out_of_range_minutes(
     """Minutes run from 1 to 1440 (a day); anything else never reaches the box."""
     entry = _monitoring_entry(hass)
     set_host_policy = AsyncMock(return_value={"ok": True})
-    box, snapshot, write = _emergency_access_patches(set_host_policy)
 
-    with box, snapshot, write:
+    with _emergency_access_patches(set_host_policy):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
         with pytest.raises(vol.Invalid):
@@ -11656,11 +11659,8 @@ async def test_set_host_emergency_access_raises_translated_runtime_error(
 ) -> None:
     """An API failure maps to the action's own translation key."""
     entry = _monitoring_entry(hass)
-    box, snapshot, write = _emergency_access_patches(
-        AsyncMock(side_effect=FirewallaApiError("boom"))
-    )
 
-    with box, snapshot, write:
+    with _emergency_access_patches(AsyncMock(side_effect=FirewallaApiError("boom"))):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
         with pytest.raises(HomeAssistantError) as exc_info:
@@ -11670,3 +11670,42 @@ async def test_set_host_emergency_access_raises_translated_runtime_error(
         exc_info.value.translation_key
         == TRANS_KEY_EXCEPTION_SET_HOST_EMERGENCY_ACCESS_FAILED
     )
+
+
+@pytest.mark.parametrize(
+    "service",
+    [
+        SERVICE_SET_HOST_NOTIFY_WHEN_NEXT_ONLINE,
+        SERVICE_SET_HOST_NOTIFY_WHEN_NEXT_OFFLINE,
+        SERVICE_SET_HOST_MONITORING,
+        SERVICE_SET_HOST_EMERGENCY_ACCESS,
+    ],
+)
+async def test_host_policy_services_reject_vpn_peer(
+    hass: HomeAssistant, service: str
+) -> None:
+    """A VPN peer carries no host policy to toggle, so the write is rejected."""
+    entry = _monitoring_entry(hass)
+    set_host_policy = AsyncMock(return_value={"ok": True})
+
+    with _emergency_access_patches(set_host_policy):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        with pytest.raises(ServiceValidationError) as exc_info:
+            await hass.services.async_call(
+                DOMAIN,
+                service,
+                {
+                    SERVICE_FIELD_CONFIG_ENTRY_ID: entry.entry_id,
+                    SERVICE_FIELD_HOST_ID: "wg_peer:test-peer",
+                    SERVICE_FIELD_ENABLED: True,
+                    SERVICE_FIELD_REFRESH: False,
+                },
+                blocking=True,
+                return_response=True,
+            )
+
+    assert (
+        exc_info.value.translation_key == TRANS_KEY_EXCEPTION_HOST_POLICY_NOT_SUPPORTED
+    )
+    set_host_policy.assert_not_awaited()

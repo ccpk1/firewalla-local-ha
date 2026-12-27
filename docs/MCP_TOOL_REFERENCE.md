@@ -481,12 +481,17 @@ Reads that tell you what exists — the first step before any control action.
   `host_name`, `kind` (`mac_host`/`pseudo_host`), **`online`** (active now — the
   connectivity signal to answer "is it connected?"), `last_active_at` (the date of
   last activity) with `last_active_at_timestamp` (the same instant in epoch
-  seconds), `stale` (the box has not seen it in about a week), and
-  `ip_assignment` (`mode`: `dynamic`/`static`,
-  `reserved_ipv4`, `network_uuid`). **`online` is per-host**: a returned row is
-  not necessarily a connected host, and every configured VPN peer is returned by
-  default regardless of whether it has ever connected.
-  `reserved_ipv4`, `network_uuid`).
+  seconds), `stale` (the box has not seen it in about a week), `monitoring` (the
+  app's per-host Monitoring toggle; `false` means the box applies no rules to the
+  host and does not track it), `emergency_access` (`true` while the host's
+  Emergency Access is on, so none of its rules apply) with `emergency_access_until`
+  (when the box turns it off by itself) and `emergency_access_until_timestamp` (the
+  same instant in epoch seconds, null when it has no time limit), and
+  `ip_assignment` (`mode`: `dynamic`/`static`, `reserved_ipv4`, `network_uuid`).
+  **`online` is per-host**: a returned row is not necessarily a connected host, and
+  every configured VPN peer is returned by default regardless of whether it has
+  ever connected. `monitoring` and `emergency_access` are `null` for a standalone
+  VPN peer.
 - **Availability:** read, default-on.
 - **Annotations:** `read_only=true, destructive=false, idempotent=true, open_world=true.
 

@@ -1497,7 +1497,9 @@ applies none of the host's rules; monitoring carries on.
 - set `enabled` to `true` or `false`
 - `minutes` (1 to 1440, optional, with `enabled: true`): the box turns Emergency
   Access off by itself when the time is up, even after a reboot. Leave it out for
-  no time limit. Turning it off clears any timer
+  no time limit. Turning it off clears any timer. The end time is calculated from
+  Home Assistant's clock, so a clock difference between Home Assistant and the box
+  can shift when the box ends it
 - `refresh` defaults to `false`; pass `true` to poll the box first
 
 #### Set host monitoring
