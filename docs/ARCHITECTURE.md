@@ -507,6 +507,9 @@ Implementation guidance:
 - client-device registry creation should be driven from one integration-owned
 	helper or manager path so `identifiers`, `connections`, `via_device_id`, and
 	removal behavior stay consistent across setup, reload, and deselection
+- the `device_tracker` entity must declare that same manager-owned tracked-client
+	`DeviceInfo`, including the MAC connection, because Core 2026.11 and later
+	expect a `ScannerEntity` to provide it; older Core ignores the declaration
 - tracker metadata may expose bounded host facts such as IP, network name,
 	connection type, and last active time, but must not invent zone or GPS-like
 	semantics

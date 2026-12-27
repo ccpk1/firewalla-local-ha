@@ -73,6 +73,13 @@ class FirewallaDeviceTracker(
                 suffix=ENTITY_SUFFIX_DEVICE_TRACKER,
             )
         )
+        device_info = (
+            entry.runtime_data.integration_manager.build_tracked_client_device_info(
+                mac, entry.runtime_data.host_manager.get_host(mac)
+            )
+        )
+        # Core <=2026.10 types this as None and ignores it; Core 2026.12 reads it.
+        self._attr_device_info = device_info  # type: ignore[assignment, unused-ignore]
 
     @property
     def host_manager(self) -> FirewallaHostManager:
