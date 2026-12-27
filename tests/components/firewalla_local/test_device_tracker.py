@@ -31,8 +31,10 @@ from custom_components.firewalla_local.const import (
     CONF_LICENSE,
     CONF_SYMMETRIC_KEY,
     DOMAIN,
+    MANUFACTURER,
     TRANS_KEY_PURPOSE_DEVICE_TRACKER_PRESENCE,
 )
+from custom_components.firewalla_local.device_tracker import FirewallaDeviceTracker
 from custom_components.firewalla_local.helpers.device_registry import (
     async_get_entry_device,
 )
@@ -706,3 +708,78 @@ async def test_tracked_client_device_removed_when_tracker_deselected(
         is not None
     )
     assert entity_registry.async_get(tracker_entry.entity_id) is None
+
+
+async def test_device_tracker_declares_tracked_client_device_info(
+    hass: HomeAssistant,
+) -> None:
+    """Test the tracker declares the tracked-client device info with its MAC."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={
+            CONF_DEVICE_TRACKERS: ["AA:BB:CC:DD:EE:FF"],
+            CONF_DEVICE_TRACKER_AWAY_WINDOW: 15,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    host = FirewallaHostRuntime(
+        mac="AA:BB:CC:DD:EE:FF",
+        host_name="Kaden Phone",
+        ip_address="192.168.200.25",
+        group_name=None,
+        network_name=None,
+        connection_type=None,
+        last_active=None,
+        download_bytes=None,
+        upload_bytes=None,
+        stale=False,
+    )
+
+    with (
+        patch(
+            "custom_components.firewalla_local.managers.host_manager.dt_util.utcnow",
+            return_value=_PATCHED_NOW,
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(host),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    integration_manager = entry.runtime_data.integration_manager
+    expected_device_info = dr.DeviceInfo(
+        identifiers={
+            integration_manager.build_tracked_client_device_identifier(
+                "AA:BB:CC:DD:EE:FF"
+            )
+        },
+        connections={(dr.CONNECTION_NETWORK_MAC, "aa:bb:cc:dd:ee:ff")},
+        manufacturer=MANUFACTURER,
+        model="Tracked client",
+        name="Kaden Phone",
+        serial_number="aa:bb:cc:dd:ee:ff",
+    )
+    assert (
+        integration_manager.build_tracked_client_device_info("AA:BB:CC:DD:EE:FF", host)
+        == expected_device_info
+    )
+
+    tracker = FirewallaDeviceTracker(entry, "AA:BB:CC:DD:EE:FF")
+    assert tracker._attr_device_info == expected_device_info
