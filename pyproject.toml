@@ -22,6 +22,11 @@ dev = [
     # constrains in `package_constraints.txt`.
     "gazetteer-matcher==1.1.0",
     "hassil==3.12.1",
+    # `home-assistant-bluetooth` requires `habluetooth>=4.0` with no upper bound,
+    # so a fresh install picks 7.3+ where `habluetooth.util.recover_adapter` is
+    # gone and the pytest-homeassistant bluetooth fixture fails every test.
+    # Pinned to Home Assistant's own `package_constraints.txt` value.
+    "habluetooth==7.1.2",
     "mypy>=1.15.0",
     "pytest>=8.3.5",
     "pytest-asyncio>=0.26.0",
