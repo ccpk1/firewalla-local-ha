@@ -233,3 +233,9 @@ def test_the_two_instant_forms_round_trip() -> None:
     assert iso_instant(iso) == iso
     assert epoch_instant(iso) == epoch
     assert epoch_instant(epoch) == epoch
+
+
+def test_a_non_finite_float_is_not_an_integer() -> None:
+    """`nan` and `inf` are floats that `int()` raises on, so they are absent."""
+    assert normalized_int(float("nan")) is None
+    assert normalized_int(float("inf")) is None

@@ -81,6 +81,20 @@ _HOST_SENSITIVE_KEYS: Final = frozenset(
     }
 )
 
+# Keys that are sensitive only inside a switchInfo record.
+_SWITCH_INFO_SENSITIVE_KEYS: Final = frozenset(
+    {
+        "macaddress",
+        "devicename",
+        "wgpubkey",
+        "sys_name",
+        "remote_id",
+        "sys_description",
+        "lastconfighash",
+        "snosmd5",
+    }
+)
+
 # Keys that are sensitive only when they appear under a WireGuard peer record.
 _WG_PEER_SENSITIVE_KEYS: Final = frozenset(
     {
@@ -324,6 +338,8 @@ def _redact_payload(
     _is_host: bool = False,
     _is_wg_peer: bool = False,
     _is_speedtest: bool = False,
+    _is_topology: bool = False,
+    _is_switch_info: bool = False,
 ) -> Any:
     """Recursively redact a portion of the init payload."""
     if isinstance(value, Mapping):
@@ -335,6 +351,8 @@ def _redact_payload(
                 _is_host=_is_host,
                 _is_wg_peer=_is_wg_peer,
                 _is_speedtest=_is_speedtest,
+                _is_topology=_is_topology,
+                _is_switch_info=_is_switch_info,
             )
             for key, value in value.items()
         }
@@ -346,6 +364,8 @@ def _redact_payload(
                 _is_host=_is_host,
                 _is_wg_peer=_is_wg_peer,
                 _is_speedtest=_is_speedtest,
+                _is_topology=_is_topology,
+                _is_switch_info=_is_switch_info,
             )
             for item in value
         ]
@@ -367,6 +387,8 @@ def _redact_value(
     _is_host: bool,
     _is_wg_peer: bool,
     _is_speedtest: bool,
+    _is_topology: bool = False,
+    _is_switch_info: bool = False,
 ) -> Any:
     """Redact one key/value pair based on its context."""
     key_lower = key.lower()
@@ -376,6 +398,15 @@ def _redact_value(
 
     if _is_host and key_lower in _HOST_SENSITIVE_KEYS:
         return context.redact_sensitive_value(value)
+    if _is_switch_info and key_lower in _SWITCH_INFO_SENSITIVE_KEYS:
+        return context.redact_sensitive_value(value)
+    if _is_topology and key_lower == "errors" and isinstance(value, list):
+        return [
+            _REDACTED
+            if isinstance(item, (Mapping, list, str))
+            else _redact_scalar(item, context)
+            for item in value
+        ]
     if _is_wg_peer and key_lower in _WG_PEER_SENSITIVE_KEYS:
         return context.redact_sensitive_value(value)
     if _is_speedtest and key_lower in _SPEEDTEST_SENSITIVE_KEYS:
@@ -391,6 +422,8 @@ def _redact_value(
                 _is_host=_is_host,
                 _is_wg_peer=_is_wg_peer,
                 _is_speedtest=_is_speedtest,
+                _is_topology=_is_topology,
+                _is_switch_info=_is_switch_info,
             )
             for nested_key, nested_value in value.items()
         }
@@ -402,6 +435,8 @@ def _redact_value(
                 _is_host=_is_host,
                 _is_wg_peer=_is_wg_peer,
                 _is_speedtest=_is_speedtest,
+                _is_topology=_is_topology,
+                _is_switch_info=_is_switch_info,
             )
             for item in value
         ]
@@ -449,6 +484,21 @@ def redact_runtime_init_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
                 _redact_alarm(alarm, context) if isinstance(alarm, Mapping) else alarm
                 for alarm in value
             ]
+            continue
+        if key_lower == "switchtopology":
+            # Host-sensitive rules cover the tree node names and addresses.
+            redacted[_redact_key(key, context)] = _redact_payload(
+                value, context, _is_host=True, _is_topology=True
+            )
+            continue
+        if key_lower == "switchinfo":
+            redacted[_redact_key(key, context)] = _redact_payload(
+                value,
+                context,
+                _is_host=True,
+                _is_topology=True,
+                _is_switch_info=True,
+            )
             continue
 
         redacted[_redact_key(key, context)] = _redact_value(

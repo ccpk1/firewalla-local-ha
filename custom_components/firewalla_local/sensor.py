@@ -2,24 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Final
-
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
     SensorStateClass,
 )
 from homeassistant.const import (
-    PERCENTAGE,
-    EntityCategory,
     UnitOfDataRate,
-    UnitOfInformation,
-    UnitOfTemperature,
     UnitOfTime,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
@@ -66,19 +58,7 @@ from .const import (
     ATTR_WATCHED_USER_LAST_ACTIVE_TIMESTAMP,
     ATTR_WATCHED_USER_UNIQUE_USAGE_TODAY,
     ENTITY_SUFFIX_SENSOR,
-    MANUFACTURER,
     TRANS_KEY_ENTITY_SENSOR_ALARM_COUNT,
-    TRANS_KEY_ENTITY_SENSOR_AP_CLIENTS,
-    TRANS_KEY_ENTITY_SENSOR_AP_CLIENTS_BAND,
-    TRANS_KEY_ENTITY_SENSOR_AP_CPU_USAGE,
-    TRANS_KEY_ENTITY_SENSOR_AP_FREE_MEMORY,
-    TRANS_KEY_ENTITY_SENSOR_AP_LATENCY,
-    TRANS_KEY_ENTITY_SENSOR_AP_RADIO_TEMPERATURE,
-    TRANS_KEY_ENTITY_SENSOR_AP_UPLINK_SPEED,
-    TRANS_KEY_ENTITY_SENSOR_AP_UPTIME,
-    TRANS_KEY_ENTITY_SENSOR_SSID_CLIENTS,
-    TRANS_KEY_ENTITY_SENSOR_SSID_RX_BYTES,
-    TRANS_KEY_ENTITY_SENSOR_SSID_TX_BYTES,
     TRANS_KEY_ENTITY_SENSOR_WAN_INTERNET_QUALITY_LATENCY,
     TRANS_KEY_ENTITY_SENSOR_WAN_INTERNET_QUALITY_PACKET_LOSS,
     TRANS_KEY_ENTITY_SENSOR_WAN_SPEED_TEST_DOWNLOAD,
@@ -86,29 +66,13 @@ from .const import (
     TRANS_KEY_ENTITY_SENSOR_WAN_SPEED_TEST_UPLOAD,
     TRANS_KEY_ENTITY_SENSOR_WATCHED_USER_TODAY_USAGE,
     TRANS_KEY_PURPOSE_ALARM_ACTIVITY,
-    TRANS_KEY_PURPOSE_AP_CLIENTS,
-    TRANS_KEY_PURPOSE_AP_CPU_USAGE,
-    TRANS_KEY_PURPOSE_AP_FREE_MEMORY,
-    TRANS_KEY_PURPOSE_AP_LATENCY,
-    TRANS_KEY_PURPOSE_AP_RADIO_TEMPERATURE,
-    TRANS_KEY_PURPOSE_AP_UPLINK_SPEED,
-    TRANS_KEY_PURPOSE_AP_UPTIME,
     TRANS_KEY_PURPOSE_INTERNET_QUALITY,
     TRANS_KEY_PURPOSE_SPEED_TEST,
-    TRANS_KEY_PURPOSE_SSID_CLIENTS,
-    TRANS_KEY_PURPOSE_SSID_TRAFFIC,
     TRANS_KEY_PURPOSE_WATCHED_USER_USAGE,
-    TRANS_PLACEHOLDER_BAND,
-    TRANS_PLACEHOLDER_SSID_NAME,
     TRANS_PLACEHOLDER_WAN_NAME,
 )
-from .coordinator import FirewallaConfigEntry, get_enabled_ssid_entities
+from .coordinator import FirewallaConfigEntry
 from .entity import FirewallaEntity
-from .managers.wireless_manager import (
-    FirewallaAccessPoint,
-    FirewallaAccessPointLive,
-    FirewallaSsidProfile,
-)
 from .models import (
     FirewallaInternetQualitySample,
     FirewallaSpeedTestResult,
@@ -117,17 +81,6 @@ from .models import (
 from .utils.values import iso_instant
 
 PARALLEL_UPDATES = 0
-
-_BAND_DISPLAY_LABELS: Final = {
-    "2g": "2.4 GHz",
-    "5g": "5 GHz",
-    "6g": "6 GHz",
-}
-
-
-def _format_band_label(band: str) -> str:
-    """Return the user-facing frequency label for one wireless band key."""
-    return _BAND_DISPLAY_LABELS.get(band, band)
 
 
 async def async_setup_entry(
@@ -150,49 +103,10 @@ async def async_setup_entry(
             )
         )
 
-    ap_entities: list[SensorEntity] = []
-    wireless_manager = entry.runtime_data.wireless_manager
-    for ap in wireless_manager.get_access_points():
-        if not wireless_manager.is_access_point(ap.asset_id):
-            continue
-        ap_entities.extend(
-            (
-                FirewallaAccessPointClientsSensor(entry, ap.asset_id),
-                FirewallaAccessPointCpuUsageSensor(entry, ap.asset_id),
-                FirewallaAccessPointFreeMemorySensor(entry, ap.asset_id),
-                FirewallaAccessPointUptimeSensor(entry, ap.asset_id),
-                FirewallaAccessPointLatencySensor(entry, ap.asset_id),
-                FirewallaAccessPointUplinkSpeedSensor(entry, ap.asset_id),
-            )
-        )
-        if (live := wireless_manager.get_access_point_live(ap.asset_id)) is not None:
-            for band in live.bands:
-                ap_entities.extend(
-                    (
-                        FirewallaAccessPointBandClientsSensor(entry, ap.asset_id, band),
-                        FirewallaAccessPointRadioTemperatureSensor(
-                            entry, ap.asset_id, band
-                        ),
-                    )
-                )
-
-    ssid_entities: list[SensorEntity] = []
-    if get_enabled_ssid_entities(entry.options):
-        for profile in entry.runtime_data.wireless_manager.get_ssid_profiles():
-            ssid_entities.extend(
-                (
-                    FirewallaSsidClientsSensor(entry, profile.profile_uuid),
-                    FirewallaSsidTransmittedSensor(entry, profile.profile_uuid),
-                    FirewallaSsidReceivedSensor(entry, profile.profile_uuid),
-                )
-            )
-
     async_add_entities(
         [
             FirewallaAlarmCountSensor(entry),
             *speed_test_entities,
-            *ap_entities,
-            *ssid_entities,
             *[
                 FirewallaWatchedUserTodayUsageSensor(entry, user_id)
                 for user_id in (
@@ -657,442 +571,3 @@ class FirewallaWatchedUserTodayUsageSensor(FirewallaEntity, SensorEntity):
                 watched_user.last_active if watched_user is not None else None
             ),
         }
-
-
-class _FirewallaAccessPointSensor(FirewallaEntity, SensorEntity):
-    """Shared base for AP7 access-point sensors."""
-
-    def __init__(
-        self,
-        entry: FirewallaConfigEntry,
-        asset_id: str,
-        *,
-        object_id_suffix: str,
-        translation_key: str,
-        purpose_key: str,
-    ) -> None:
-        """Initialize one access-point sensor."""
-        super().__init__(entry, entry.runtime_data.coordinator)
-        self._asset_id = asset_id
-        self._purpose_key = purpose_key
-        self._attr_translation_key = translation_key
-        self._attr_unique_id = self.integration_manager.build_entity_unique_id(
-            object_id=f"ap_{asset_id}_{object_id_suffix}",
-            suffix=ENTITY_SUFFIX_SENSOR,
-        )
-
-    @property
-    def _ap(self) -> FirewallaAccessPoint | None:
-        """Return the configured access-point view for this sensor."""
-        return self.wireless_manager.get_access_point(self._asset_id)
-
-    @property
-    def _ap_live(self) -> FirewallaAccessPointLive | None:
-        """Return the live access-point view for this sensor."""
-        return self.wireless_manager.get_access_point_live(self._asset_id)
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        """Return the access-point device information for this sensor."""
-        ap = self._ap
-        return DeviceInfo(
-            identifiers={
-                self.integration_manager.build_ap_device_identifier(self._asset_id)
-            },
-            manufacturer=MANUFACTURER,
-            model=ap.model if ap is not None else None,
-            name=ap.name if ap is not None else None,
-            serial_number=self._asset_id,
-        )
-
-    @property
-    def available(self) -> bool:
-        """Return whether the access point is present in the runtime payload."""
-        return super().available and self._ap is not None
-
-    @property
-    def extra_state_attributes(self) -> dict[str, object]:
-        """Return bounded metadata attributes."""
-        return self.build_state_attributes(self._purpose_key)
-
-
-class _FirewallaAccessPointLiveSensor(_FirewallaAccessPointSensor):
-    """Shared base for AP7 sensors that require live asset data."""
-
-    @property
-    def available(self) -> bool:
-        """Return whether the AP and its live data are present."""
-        return super().available and self._ap_live is not None
-
-
-class _FirewallaAccessPointBandMixin:
-    """Mixin for per-band AP7 sensors."""
-
-    _band: str
-
-    @staticmethod
-    def _band_placeholders(band: str) -> dict[str, str]:
-        """Return translation placeholders for one band."""
-        return {TRANS_PLACEHOLDER_BAND: _format_band_label(band)}
-
-
-class FirewallaAccessPointClientsSensor(_FirewallaAccessPointSensor):
-    """Expose total connected clients for one AP7 access point."""
-
-    _attr_state_class = SensorStateClass.MEASUREMENT
-
-    def __init__(self, entry: FirewallaConfigEntry, asset_id: str) -> None:
-        """Initialize the AP total clients sensor."""
-        super().__init__(
-            entry,
-            asset_id,
-            object_id_suffix="clients",
-            translation_key=TRANS_KEY_ENTITY_SENSOR_AP_CLIENTS,
-            purpose_key=TRANS_KEY_PURPOSE_AP_CLIENTS,
-        )
-
-    @property
-    def native_value(self) -> int | None:
-        """Return the AP client count, or None when unknown."""
-        ap = self._ap
-        return ap.client_count if ap is not None else None
-
-
-class FirewallaAccessPointBandClientsSensor(
-    _FirewallaAccessPointSensor, _FirewallaAccessPointBandMixin
-):
-    """Expose per-band connected clients for one AP7 access point."""
-
-    _attr_entity_registry_enabled_default = False
-    _attr_state_class = SensorStateClass.MEASUREMENT
-
-    def __init__(self, entry: FirewallaConfigEntry, asset_id: str, band: str) -> None:
-        """Initialize one AP per-band clients sensor."""
-        self._band = band
-        super().__init__(
-            entry,
-            asset_id,
-            object_id_suffix=f"clients_{band}",
-            translation_key=TRANS_KEY_ENTITY_SENSOR_AP_CLIENTS_BAND,
-            purpose_key=TRANS_KEY_PURPOSE_AP_CLIENTS,
-        )
-        self._attr_translation_placeholders = self._band_placeholders(band)
-
-    @property
-    def native_value(self) -> int | None:
-        """Return the per-band client count from staInfo, or None when unknown."""
-        return self.wireless_manager.get_ap_band_client_count(
-            self._asset_id, self._band
-        )
-
-
-class _FirewallaAccessPointBandLiveSensor(
-    _FirewallaAccessPointLiveSensor, _FirewallaAccessPointBandMixin
-):
-    """Shared base for per-band live AP7 sensors."""
-
-    def __init__(
-        self,
-        entry: FirewallaConfigEntry,
-        asset_id: str,
-        band: str,
-        *,
-        metric: str,
-        translation_key: str,
-        purpose_key: str,
-    ) -> None:
-        """Initialize one per-band live access-point sensor."""
-        self._band = band
-        super().__init__(
-            entry,
-            asset_id,
-            object_id_suffix=f"{metric}_{band}",
-            translation_key=translation_key,
-            purpose_key=purpose_key,
-        )
-        self._attr_translation_placeholders = self._band_placeholders(band)
-
-    @property
-    def available(self) -> bool:
-        """Return whether the AP, live data, and band are present."""
-        live = self._ap_live
-        return super().available and live is not None and self._band in live.bands
-
-
-class FirewallaAccessPointRadioTemperatureSensor(_FirewallaAccessPointBandLiveSensor):
-    """Expose radio temperature for one AP7 band."""
-
-    _attr_device_class = SensorDeviceClass.TEMPERATURE
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
-    _attr_state_class = SensorStateClass.MEASUREMENT
-
-    def __init__(self, entry: FirewallaConfigEntry, asset_id: str, band: str) -> None:
-        """Initialize one AP per-band radio temperature sensor."""
-        super().__init__(
-            entry,
-            asset_id,
-            band,
-            metric="radio_temperature",
-            translation_key=TRANS_KEY_ENTITY_SENSOR_AP_RADIO_TEMPERATURE,
-            purpose_key=TRANS_KEY_PURPOSE_AP_RADIO_TEMPERATURE,
-        )
-
-    @property
-    def native_value(self) -> int | None:
-        """Return the radio temperature in Celsius for this band."""
-        live = self._ap_live
-        return live.temperature_by_band.get(self._band) if live is not None else None
-
-
-class FirewallaAccessPointCpuUsageSensor(_FirewallaAccessPointLiveSensor):
-    """Expose CPU usage percentage for one AP7 access point."""
-
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_native_unit_of_measurement = PERCENTAGE
-    _attr_state_class = SensorStateClass.MEASUREMENT
-
-    def __init__(self, entry: FirewallaConfigEntry, asset_id: str) -> None:
-        """Initialize the AP CPU usage sensor."""
-        super().__init__(
-            entry,
-            asset_id,
-            object_id_suffix="cpu_usage",
-            translation_key=TRANS_KEY_ENTITY_SENSOR_AP_CPU_USAGE,
-            purpose_key=TRANS_KEY_PURPOSE_AP_CPU_USAGE,
-        )
-
-    @property
-    def native_value(self) -> float | None:
-        """Return the AP CPU usage percentage."""
-        live = self._ap_live
-        return live.cpu_percent if live is not None else None
-
-
-class FirewallaAccessPointFreeMemorySensor(_FirewallaAccessPointLiveSensor):
-    """Expose free memory percentage for one AP7 access point."""
-
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_native_unit_of_measurement = PERCENTAGE
-    _attr_state_class = SensorStateClass.MEASUREMENT
-
-    def __init__(self, entry: FirewallaConfigEntry, asset_id: str) -> None:
-        """Initialize the AP free memory sensor."""
-        super().__init__(
-            entry,
-            asset_id,
-            object_id_suffix="free_memory",
-            translation_key=TRANS_KEY_ENTITY_SENSOR_AP_FREE_MEMORY,
-            purpose_key=TRANS_KEY_PURPOSE_AP_FREE_MEMORY,
-        )
-
-    @property
-    def native_value(self) -> float | None:
-        """Return the AP free memory percentage."""
-        live = self._ap_live
-        return live.free_memory_percent if live is not None else None
-
-
-class FirewallaAccessPointUptimeSensor(_FirewallaAccessPointLiveSensor):
-    """Expose boot timestamp for one AP7 access point."""
-
-    _attr_device_class = SensorDeviceClass.TIMESTAMP
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-
-    def __init__(self, entry: FirewallaConfigEntry, asset_id: str) -> None:
-        """Initialize the AP uptime timestamp sensor."""
-        super().__init__(
-            entry,
-            asset_id,
-            object_id_suffix="uptime",
-            translation_key=TRANS_KEY_ENTITY_SENSOR_AP_UPTIME,
-            purpose_key=TRANS_KEY_PURPOSE_AP_UPTIME,
-        )
-
-    @property
-    def native_value(self) -> datetime | None:
-        """Return the AP boot timestamp."""
-        live = self._ap_live
-        return live.boot_time if live is not None else None
-
-
-class FirewallaAccessPointLatencySensor(_FirewallaAccessPointLiveSensor):
-    """Expose latency to the Firewalla box for one AP7 access point."""
-
-    _attr_device_class = SensorDeviceClass.DURATION
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_native_unit_of_measurement = UnitOfTime.MILLISECONDS
-    _attr_state_class = SensorStateClass.MEASUREMENT
-
-    def __init__(self, entry: FirewallaConfigEntry, asset_id: str) -> None:
-        """Initialize the AP latency sensor."""
-        super().__init__(
-            entry,
-            asset_id,
-            object_id_suffix="latency",
-            translation_key=TRANS_KEY_ENTITY_SENSOR_AP_LATENCY,
-            purpose_key=TRANS_KEY_PURPOSE_AP_LATENCY,
-        )
-
-    @property
-    def native_value(self) -> float | None:
-        """Return the AP latency to the Firewalla box in milliseconds."""
-        live = self._ap_live
-        return live.latency_ms if live is not None else None
-
-
-class FirewallaAccessPointUplinkSpeedSensor(_FirewallaAccessPointLiveSensor):
-    """Expose connected uplink link speed for one AP7 access point."""
-
-    _attr_device_class = SensorDeviceClass.DATA_RATE
-    _attr_entity_category = EntityCategory.DIAGNOSTIC
-    _attr_native_unit_of_measurement = UnitOfDataRate.MEGABITS_PER_SECOND
-    _attr_state_class = SensorStateClass.MEASUREMENT
-
-    def __init__(self, entry: FirewallaConfigEntry, asset_id: str) -> None:
-        """Initialize the AP uplink speed sensor."""
-        super().__init__(
-            entry,
-            asset_id,
-            object_id_suffix="uplink_speed",
-            translation_key=TRANS_KEY_ENTITY_SENSOR_AP_UPLINK_SPEED,
-            purpose_key=TRANS_KEY_PURPOSE_AP_UPLINK_SPEED,
-        )
-
-    @property
-    def native_value(self) -> int | None:
-        """Return the AP uplink speed in Mbps."""
-        live = self._ap_live
-        return live.uplink_speed_mbps if live is not None else None
-
-
-class _FirewallaSsidSensor(FirewallaEntity, SensorEntity):
-    """Shared base for disabled-by-default per-SSID sensors."""
-
-    _attr_entity_registry_enabled_default = False
-
-    def __init__(
-        self,
-        entry: FirewallaConfigEntry,
-        profile_uuid: str,
-        *,
-        metric: str,
-        translation_key: str,
-        purpose_key: str,
-    ) -> None:
-        """Initialize one SSID sensor."""
-        super().__init__(entry, entry.runtime_data.coordinator)
-        self._profile_uuid = profile_uuid
-        self._purpose_key = purpose_key
-        self._attr_translation_key = translation_key
-        self._update_translation_placeholders()
-        self._attr_unique_id = self.integration_manager.build_entity_unique_id(
-            object_id=f"ssid_{profile_uuid}_{metric}",
-            suffix=ENTITY_SUFFIX_SENSOR,
-        )
-
-    @property
-    def _profile(self) -> FirewallaSsidProfile | None:
-        """Return the current SSID profile view for this sensor."""
-        return self.wireless_manager.resolve_ssid_profile(self._profile_uuid)
-
-    def _update_translation_placeholders(self) -> None:
-        """Refresh name placeholders from the latest SSID profile view."""
-        profile = self._profile
-        self._attr_translation_placeholders = {
-            TRANS_PLACEHOLDER_SSID_NAME: (
-                profile.display_name if profile is not None else self._profile_uuid
-            )
-        }
-        self.__dict__.pop("name", None)
-
-    def _handle_coordinator_update(self) -> None:
-        """Refresh dynamic placeholders before writing updated state."""
-        self._update_translation_placeholders()
-        super()._handle_coordinator_update()
-
-    @property
-    def available(self) -> bool:
-        """Return whether the SSID profile is present in the runtime payload."""
-        return super().available and self._profile is not None
-
-    @property
-    def extra_state_attributes(self) -> dict[str, object]:
-        """Return bounded metadata attributes."""
-        return self.build_state_attributes(self._purpose_key)
-
-
-class FirewallaSsidClientsSensor(_FirewallaSsidSensor):
-    """Expose connected wireless clients for one SSID across all APs."""
-
-    _attr_state_class = SensorStateClass.MEASUREMENT
-
-    def __init__(self, entry: FirewallaConfigEntry, profile_uuid: str) -> None:
-        """Initialize one SSID client-count sensor."""
-        super().__init__(
-            entry,
-            profile_uuid,
-            metric="clients",
-            translation_key=TRANS_KEY_ENTITY_SENSOR_SSID_CLIENTS,
-            purpose_key=TRANS_KEY_PURPOSE_SSID_CLIENTS,
-        )
-
-    @property
-    def native_value(self) -> int | None:
-        """Return the staInfo client count for this SSID, or None when unknown."""
-        profile = self._profile
-        if profile is None or profile.ssid is None:
-            return None
-        return self.wireless_manager.get_ssid_client_count(profile.ssid)
-
-
-class FirewallaSsidTransmittedSensor(_FirewallaSsidSensor):
-    """Expose AP-side transmitted bytes for one SSID across all AP interfaces."""
-
-    _attr_device_class = SensorDeviceClass.DATA_SIZE
-    _attr_native_unit_of_measurement = UnitOfInformation.BYTES
-    _attr_state_class = SensorStateClass.TOTAL_INCREASING
-
-    def __init__(self, entry: FirewallaConfigEntry, profile_uuid: str) -> None:
-        """Initialize one SSID transmitted-bytes sensor."""
-        super().__init__(
-            entry,
-            profile_uuid,
-            metric="tx_bytes",
-            translation_key=TRANS_KEY_ENTITY_SENSOR_SSID_TX_BYTES,
-            purpose_key=TRANS_KEY_PURPOSE_SSID_TRAFFIC,
-        )
-
-    @property
-    def native_value(self) -> int | None:
-        """Return summed AP txBytes for this SSID, or None when unavailable."""
-        profile = self._profile
-        if profile is None or profile.ssid is None:
-            return None
-        return self.wireless_manager.get_ssid_tx_bytes(profile.ssid)
-
-
-class FirewallaSsidReceivedSensor(_FirewallaSsidSensor):
-    """Expose AP-side received bytes for one SSID across all AP interfaces."""
-
-    _attr_device_class = SensorDeviceClass.DATA_SIZE
-    _attr_native_unit_of_measurement = UnitOfInformation.BYTES
-    _attr_state_class = SensorStateClass.TOTAL_INCREASING
-
-    def __init__(self, entry: FirewallaConfigEntry, profile_uuid: str) -> None:
-        """Initialize one SSID received-bytes sensor."""
-        super().__init__(
-            entry,
-            profile_uuid,
-            metric="rx_bytes",
-            translation_key=TRANS_KEY_ENTITY_SENSOR_SSID_RX_BYTES,
-            purpose_key=TRANS_KEY_PURPOSE_SSID_TRAFFIC,
-        )
-
-    @property
-    def native_value(self) -> int | None:
-        """Return summed AP rxBytes for this SSID, or None when unavailable."""
-        profile = self._profile
-        if profile is None or profile.ssid is None:
-            return None
-        return self.wireless_manager.get_ssid_rx_bytes(profile.ssid)

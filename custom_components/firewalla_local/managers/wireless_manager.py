@@ -15,6 +15,12 @@ from homeassistant.util.json import JsonObjectType
 from ..api import FirewallaApiClient
 from ..coordinator import FirewallaConfigEntry, FirewallaDataUpdateCoordinator
 from ..models import FirewallaAccessPointStatus
+from ..utils.values import (
+    normalized_float,
+    normalized_int,
+    normalized_number,
+    normalized_string,
+)
 from .base_manager import FirewallaBaseManager
 
 _RAW_NETWORK_CONFIG_KEY: Final = "networkConfig"
@@ -79,41 +85,33 @@ _RAW_TX_RATE_KEY: Final = "txRate"
 _RAW_RX_RATE_KEY: Final = "rxRate"
 
 _CANONICAL_BAND_ORDER: Final = {"2g": 0, "5g": 1, "6g": 2}
+_MAX_MISSING_TOPOLOGY_POLLS: Final = 2
 
 
 def _as_str(value: object) -> str | None:
-    """Return a non-empty stripped string or None."""
-    if not isinstance(value, str):
-        return None
-    stripped = value.strip()
-    return stripped or None
+    """Return a non-empty stripped string, or None."""
+    return normalized_string(value)
 
 
 def _as_int(value: object) -> int | None:
-    """Return an int (excluding bool) or None."""
-    if isinstance(value, bool):
-        return None
-    return value if isinstance(value, int) else None
+    """Return an integer when one can be honestly derived."""
+    return normalized_int(value)
 
 
 def _as_float(value: object) -> float | None:
-    """Return a finite float (excluding bool) or None."""
-    if isinstance(value, bool):
+    """Return a finite float when one can be honestly derived."""
+    parsed = normalized_float(value)
+    if parsed is None or not isfinite(parsed):
         return None
-    if isinstance(value, (int, float)) and isfinite(value):
-        return float(value)
-    return None
+    return parsed
 
 
 def _as_number(value: object) -> int | float | None:
-    """Return an int or finite float (excluding bool) or None."""
-    if isinstance(value, bool):
+    """Return an int or finite float when one can be honestly derived."""
+    parsed = normalized_number(value)
+    if isinstance(parsed, float) and not isfinite(parsed):
         return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float) and isfinite(value):
-        return value
-    return None
+    return parsed
 
 
 def _as_number_tuple(value: object) -> tuple[int | float, ...] | None:
@@ -343,13 +341,16 @@ class FirewallaWirelessManager(FirewallaBaseManager):
         self._sta_client_counts_by_ap: dict[str, int] = {}
         self._sta_band_client_counts_by_ap: dict[str, dict[str, int]] = {}
         self._ssid_client_counts: dict[str, int] = {}
-        self._ssid_tx_bytes: dict[str, int] = {}
-        self._ssid_rx_bytes: dict[str, int] = {}
+        self._ssid_band_tx_bytes: dict[tuple[str, str], int] = {}
+        self._ssid_band_rx_bytes: dict[tuple[str, str], int] = {}
         self._has_sta_data: bool = False
+        self._topology_tree: tuple[dict[str, Any], ...] = ()
+        self._missing_topology_polls: int = 0
 
     def handle_refresh(self, payload: Mapping[str, object]) -> None:
         """Store the latest raw init payload for wireless reads."""
         self._last_payload = dict(payload)
+        self._update_topology_tree(payload)
         self._access_points = self._parse_base_access_points()
         self._ap_lookup = self._build_ap_lookup(self._access_points)
         self._access_points_live = self._parse_access_points_live(self._access_points)
@@ -357,6 +358,35 @@ class FirewallaWirelessManager(FirewallaBaseManager):
         client_counts = self._build_ap_client_counts()
         for ap in self._access_points:
             ap.client_count = client_counts.get(ap.asset_id)
+
+    def _update_topology_tree(self, payload: Mapping[str, object]) -> None:
+        """Keep the last good topology tree through up to two failed polls."""
+        extracted_tree = self._extract_topology_tree(payload)
+        if extracted_tree is not None:
+            self._topology_tree = extracted_tree
+            self._missing_topology_polls = 0
+        elif self._topology_tree:
+            self._missing_topology_polls += 1
+            if self._missing_topology_polls > _MAX_MISSING_TOPOLOGY_POLLS:
+                self._topology_tree = ()
+                self._missing_topology_polls = 0
+
+    @staticmethod
+    def _extract_topology_tree(
+        payload: Mapping[str, object],
+    ) -> tuple[dict[str, Any], ...] | None:
+        """Extract non-empty dict roots from switchTopology.info.tree."""
+        raw_switch_topology = payload.get(_RAW_SWITCH_TOPOLOGY_KEY)
+        if not isinstance(raw_switch_topology, dict):
+            return None
+        raw_info = raw_switch_topology.get("info")
+        if not isinstance(raw_info, dict):
+            return None
+        raw_tree = raw_info.get("tree")
+        if not isinstance(raw_tree, list):
+            return None
+        roots = tuple(node for node in raw_tree if isinstance(node, dict))
+        return roots or None
 
     def _get_apc(self) -> dict[str, Any]:
         """Return the current ``networkConfig.apc`` value or an empty dict."""
@@ -488,13 +518,13 @@ class FirewallaWirelessManager(FirewallaBaseManager):
             return None
         return self._ssid_client_counts.get(ssid_name, 0)
 
-    def get_ssid_tx_bytes(self, ssid_name: str) -> int | None:
-        """Return summed txBytes for one SSID name across all AP interfaces."""
-        return self._ssid_tx_bytes.get(ssid_name)
+    def get_ssid_band_tx_bytes(self, ssid_name: str, band: str) -> int | None:
+        """Return summed txBytes for one SSID and band across all AP interfaces."""
+        return self._ssid_band_tx_bytes.get((ssid_name, band))
 
-    def get_ssid_rx_bytes(self, ssid_name: str) -> int | None:
-        """Return summed rxBytes for one SSID name across all AP interfaces."""
-        return self._ssid_rx_bytes.get(ssid_name)
+    def get_ssid_band_rx_bytes(self, ssid_name: str, band: str) -> int | None:
+        """Return summed rxBytes for one SSID and band across all AP interfaces."""
+        return self._ssid_band_rx_bytes.get((ssid_name, band))
 
     def _resolve_ap_asset_id(self, candidate: str | None) -> str | None:
         """Resolve a candidate asset ID, UID, or MAC to a configured AP asset_id."""
@@ -615,8 +645,8 @@ class FirewallaWirelessManager(FirewallaBaseManager):
         access_points: tuple[FirewallaAccessPoint, ...],
     ) -> dict[str, FirewallaAccessPointLive]:
         """Parse live AP7 radio, health, uplink, and per-SSID traffic data."""
-        self._ssid_tx_bytes = {}
-        self._ssid_rx_bytes = {}
+        self._ssid_band_tx_bytes = {}
+        self._ssid_band_rx_bytes = {}
 
         raw_live_assets = self._last_payload.get(_RAW_ASSETS_KEY)
         if not isinstance(raw_live_assets, dict) or not access_points:
@@ -671,14 +701,15 @@ class FirewallaWirelessManager(FirewallaBaseManager):
                             active_by_band[band] = raw_intf
 
                     ssid = _as_str(raw_intf.get(_RAW_SSID_KEY))
-                    if ssid is not None:
+                    if ssid is not None and band is not None:
+                        ssid_band = (ssid, band)
                         if tx_bytes is not None and tx_bytes >= 0:
-                            self._ssid_tx_bytes[ssid] = (
-                                self._ssid_tx_bytes.get(ssid, 0) + tx_bytes
+                            self._ssid_band_tx_bytes[ssid_band] = (
+                                self._ssid_band_tx_bytes.get(ssid_band, 0) + tx_bytes
                             )
                         if rx_bytes is not None and rx_bytes >= 0:
-                            self._ssid_rx_bytes[ssid] = (
-                                self._ssid_rx_bytes.get(ssid, 0) + rx_bytes
+                            self._ssid_band_rx_bytes[ssid_band] = (
+                                self._ssid_band_rx_bytes.get(ssid_band, 0) + rx_bytes
                             )
 
             channel_by_band: dict[str, int] = {}
@@ -880,41 +911,40 @@ class FirewallaWirelessManager(FirewallaBaseManager):
         return None
 
     def _build_ap_client_counts(self) -> dict[str, int]:
-        """Return a per-AP client count map from switchTopology, else staInfo."""
-        raw_switch_topology = self._last_payload.get(_RAW_SWITCH_TOPOLOGY_KEY)
-        if isinstance(raw_switch_topology, dict):
-            raw_info = raw_switch_topology.get("info")
-            if isinstance(raw_info, dict):
-                raw_tree = raw_info.get("tree")
-                if isinstance(raw_tree, list) and raw_tree:
-                    counts: dict[str, int] = {}
+        """Return a per-AP client count map from staInfo, else switchTopology."""
+        if self._has_sta_data:
+            if not self._sta_client_counts_by_ap:
+                return {}
+            counts = dict(self._sta_client_counts_by_ap)
+            for asset_id in self._access_points_live:
+                counts.setdefault(asset_id, 0)
+            return counts
 
-                    def walk(node: object, ap_mac: str | None) -> None:
-                        if not isinstance(node, dict):
-                            return
-                        node_type = node.get(_RAW_TYPE_KEY)
-                        if node_type == _RAW_AP_TYPE_KEY:
-                            raw_mac = node.get(_RAW_MAC_KEY)
-                            if isinstance(raw_mac, str):
-                                ap_mac = self._resolve_ap_asset_id(raw_mac) or raw_mac
-                        elif node_type == _RAW_DEVICE_TYPE_KEY and ap_mac is not None:
-                            counts[ap_mac] = counts.get(ap_mac, 0) + 1
-                        for child in node.get(_RAW_CHILDREN_KEY, []):
-                            walk(child, ap_mac)
+        if self._topology_tree:
+            counts = {}
 
-                    for root in raw_tree:
-                        walk(root, None)
-                    return counts
+            def walk(node: object, ap_mac: str | None) -> None:
+                if not isinstance(node, dict):
+                    return
+                node_type = node.get(_RAW_TYPE_KEY)
+                if node_type == _RAW_AP_TYPE_KEY:
+                    raw_mac = node.get(_RAW_MAC_KEY)
+                    if isinstance(raw_mac, str):
+                        ap_mac = self._resolve_ap_asset_id(raw_mac) or raw_mac
+                elif node_type == _RAW_DEVICE_TYPE_KEY and ap_mac is not None:
+                    counts[ap_mac] = counts.get(ap_mac, 0) + 1
+                raw_children = node.get(_RAW_CHILDREN_KEY, [])
+                if isinstance(raw_children, list):
+                    for child in raw_children:
+                        walk(child, ap_mac)
 
-        if not self._access_points_live and not self._has_sta_data:
+            for root in self._topology_tree:
+                walk(root, None)
+            return counts
+
+        if not self._access_points_live:
             return {}
-        if self._has_sta_data and not self._sta_client_counts_by_ap:
-            return {}
-
-        counts = dict(self._sta_client_counts_by_ap)
-        for asset_id in self._access_points_live:
-            counts.setdefault(asset_id, 0)
-        return counts
+        return dict.fromkeys(self._access_points_live, 0)
 
     def build_ap_status(self, asset_id: str) -> FirewallaAccessPointStatus | None:
         """Return the normalized system-status view for one access point."""
@@ -943,7 +973,6 @@ class FirewallaWirelessManager(FirewallaBaseManager):
             client_count=ap.client_count,
             firmware_version=(live.firmware_version if live is not None else None),
             backhaul_state=(live.backhaul_state if live is not None else None),
-            healthy_since=(live.healthy_since if live is not None else None),
             upstream_rssi=(live.upstream_rssis if live is not None else None),
             upstream_rx_rate=(live.upstream_rx_rates if live is not None else None),
             upstream_tx_rate=(live.upstream_tx_rates if live is not None else None),
@@ -964,16 +993,7 @@ class FirewallaWirelessManager(FirewallaBaseManager):
         ``band``, ``rssi``, and ``parent_port`` (the radio it is attached to).
         The AP name is resolved from the parent ``ap`` node.
         """
-        if not self.get_access_points():
-            return ()
-        raw_switch_topology = self._last_payload.get(_RAW_SWITCH_TOPOLOGY_KEY)
-        if not isinstance(raw_switch_topology, dict):
-            return ()
-        raw_info = raw_switch_topology.get("info")
-        if not isinstance(raw_info, dict):
-            return ()
-        raw_tree = raw_info.get("tree")
-        if not isinstance(raw_tree, list):
+        if not self.get_access_points() or not self._topology_tree:
             return ()
 
         connections: list[FirewallaWirelessConnection] = []
@@ -1017,10 +1037,12 @@ class FirewallaWirelessManager(FirewallaBaseManager):
                             ap_name=ap_name,
                         )
                     )
-            for child in node.get("children", []):
-                walk(child, ap_name)
+            raw_children = node.get(_RAW_CHILDREN_KEY, [])
+            if isinstance(raw_children, list):
+                for child in raw_children:
+                    walk(child, ap_name)
 
-        for root in raw_tree:
+        for root in self._topology_tree:
             walk(root, None)
         return tuple(connections)
 

@@ -275,7 +275,6 @@ def test_parse_three_band_and_two_band_aps_with_tx_power_object_and_string() -> 
     assert status1.channel_width_by_band == {"2g": 40, "5g": 80, "6g": 160}
     assert status1.firmware_version == "1.2.3"
     assert status1.backhaul_state == "wired"
-    assert status1.healthy_since == 1700000100.0
     assert status1.upstream_rssi == ()
     assert status1.upstream_rx_rate == ()
     assert status1.upstream_tx_rate == ()
@@ -287,12 +286,17 @@ def test_parse_three_band_and_two_band_aps_with_tx_power_object_and_string() -> 
     assert manager.get_ap_band_client_count("ap-uid-1", "2g") == 0
     assert manager.get_ssid_client_count("TestNet") == 2
     assert manager.get_ssid_client_count("TestGuest") == 1
-    # TestNet txBytes: 1200 + 0 + 5000 + 300 + 1000 = 7500
-    assert manager.get_ssid_tx_bytes("TestNet") == 7500
-    # TestNet rxBytes: 800 + 0 + 7000 + 400 + 2000 = 10200
-    assert manager.get_ssid_rx_bytes("TestNet") == 10200
-    assert manager.get_ssid_tx_bytes("TestGuest") == 0
-    assert manager.get_ssid_rx_bytes("TestGuest") == 0
+    # Per-band SSID traffic sums across both APs.
+    assert manager.get_ssid_band_tx_bytes("TestNet", "2g") == 1500
+    assert manager.get_ssid_band_rx_bytes("TestNet", "2g") == 1200
+    assert manager.get_ssid_band_tx_bytes("TestNet", "5g") == 1000
+    assert manager.get_ssid_band_rx_bytes("TestNet", "5g") == 2000
+    assert manager.get_ssid_band_tx_bytes("TestNet", "6g") == 5000
+    assert manager.get_ssid_band_rx_bytes("TestNet", "6g") == 7000
+    assert manager.get_ssid_band_tx_bytes("TestGuest", "2g") == 0
+    assert manager.get_ssid_band_rx_bytes("TestGuest", "2g") == 0
+    assert manager.get_ssid_band_tx_bytes("TestGuest", "5g") is None
+    assert manager.get_ssid_band_rx_bytes("TestGuest", "5g") is None
 
     # staInfo lookup with missing optional keys
     sta_partial = manager.get_sta_connection("02:00:00:00:AA:02")
@@ -307,8 +311,8 @@ def test_parse_three_band_and_two_band_aps_with_tx_power_object_and_string() -> 
     assert sta_partial.rx_rate is None
 
 
-def test_switch_topology_wins_over_stainfo_for_ap_client_counts() -> None:
-    """Test switchTopology takes precedence over staInfo when both are present."""
+def test_stainfo_wins_over_switch_topology_for_ap_client_counts() -> None:
+    """Test staInfo takes precedence over switchTopology when both are present."""
     manager = _make_manager()
     payload: dict[str, object] = {
         "networkConfig": {
@@ -354,7 +358,29 @@ def test_switch_topology_wins_over_stainfo_for_ap_client_counts() -> None:
 
     ap = manager.get_access_point("02:00:00:00:01:01")
     assert ap is not None
+    assert ap.client_count == 1
+
+    # Without any staInfo, the retained topology tree supplies the count.
+    payload["hosts"] = []
+    manager.handle_refresh(payload)
+    ap = manager.get_access_point("02:00:00:00:01:01")
+    assert ap is not None
     assert ap.client_count == 3
+
+    # The last good tree survives two missing topology polls, then drops.
+    payload_no_topology: dict[str, object] = {
+        "networkConfig": payload["networkConfig"],
+        "hosts": [],
+    }
+    manager.handle_refresh(payload_no_topology)
+    manager.handle_refresh(payload_no_topology)
+    ap = manager.get_access_point("02:00:00:00:01:01")
+    assert ap is not None
+    assert ap.client_count == 3
+    manager.handle_refresh(payload_no_topology)
+    ap = manager.get_access_point("02:00:00:00:01:01")
+    assert ap is not None
+    assert ap.client_count is None
 
 
 def test_live_ap_matching_by_mac_when_key_differs_and_never_by_position() -> None:
@@ -441,7 +467,7 @@ def test_malformed_and_bool_values_return_none_without_raising() -> None:
                         "ssid": "TestNet",
                         "band": "2g",
                         "channel": True,
-                        "width": "80",
+                        "width": "not-a-width",
                         "txPower": False,
                         "txBytes": True,
                         "rxBytes": -5,
@@ -495,8 +521,8 @@ def test_malformed_and_bool_values_return_none_without_raising() -> None:
     assert live.tx_power_by_band == {}
     assert live.temperature_by_band == {}
 
-    assert manager.get_ssid_tx_bytes("TestNet") is None
-    assert manager.get_ssid_rx_bytes("TestNet") is None
+    assert manager.get_ssid_band_tx_bytes("TestNet", "2g") is None
+    assert manager.get_ssid_band_rx_bytes("TestNet", "2g") is None
 
     sta = manager.get_sta_connection("02:00:00:00:AA:02")
     assert sta is not None
@@ -517,7 +543,7 @@ def test_no_aps_returns_empty_views() -> None:
     assert manager.get_access_points_live() == ()
     assert manager.get_sta_connections() == ()
     assert manager.get_ssid_client_count("TestNet") is None
-    assert manager.get_ssid_tx_bytes("TestNet") is None
+    assert manager.get_ssid_band_tx_bytes("TestNet", "2g") is None
 
 
 def test_unmatched_stainfo_asset_uid_returns_none_not_zero() -> None:
@@ -687,3 +713,94 @@ def test_client_counts_return_none_without_stainfo_even_when_ap_is_live() -> Non
     assert manager.get_ap_band_client_count("ap-1", "2g") == 0
     assert manager.get_ssid_client_count("TestNet") == 1
     assert manager.get_ssid_client_count("OtherNet") == 0
+
+
+def test_malformed_topology_children_are_ignored() -> None:
+    """Test malformed children lists neither raise nor yield connections."""
+    manager = _make_manager()
+    payload: dict[str, object] = {
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Lab AP"},
+                    }
+                }
+            }
+        },
+        "switchTopology": {
+            "info": {
+                "tree": [
+                    {"type": "box", "children": "not-a-list"},
+                    {
+                        "type": "ap",
+                        "mac": "02:00:00:00:01:01",
+                        "children": None,
+                    },
+                ]
+            }
+        },
+    }
+
+    manager.handle_refresh(payload)
+
+    assert manager.get_wireless_connections() == ()
+
+
+def test_wireless_connections_survive_missing_topology_polls() -> None:
+    """Retained topology keeps connections through failed polls, then drops."""
+    manager = _make_manager()
+    payload: dict[str, object] = {
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Lab AP"},
+                    }
+                }
+            }
+        },
+        "switchTopology": {
+            "info": {
+                "tree": [
+                    {
+                        "type": "box",
+                        "children": [
+                            {
+                                "type": "ap",
+                                "mac": "02:00:00:00:01:01",
+                                "name": "Lab AP",
+                                "children": [
+                                    {
+                                        "type": "device",
+                                        "mac": "02:00:00:00:AA:01",
+                                        "connectionType": "wireless",
+                                        "ssid": "TestNet",
+                                        "band": "5g",
+                                        "rssi": -55,
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    }
+
+    manager.handle_refresh(payload)
+    connections = manager.get_wireless_connections()
+    assert len(connections) == 1
+    assert connections[0].mac == "02:00:00:00:AA:01"
+    assert connections[0].ssid == "TestNet"
+
+    payload_no_topology: dict[str, object] = {
+        "networkConfig": payload["networkConfig"],
+    }
+    manager.handle_refresh(payload_no_topology)
+    manager.handle_refresh(payload_no_topology)
+    assert len(manager.get_wireless_connections()) == 1
+    manager.handle_refresh(payload_no_topology)
+    assert manager.get_wireless_connections() == ()

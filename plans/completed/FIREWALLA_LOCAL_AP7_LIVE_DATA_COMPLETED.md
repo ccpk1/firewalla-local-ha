@@ -1,7 +1,7 @@
 # AP7 live radio, health and client data (issue #73)
 
 Branch: `ccpk1/issue73-ap7-live-data` on `ccpk1/firewalla-local-ha`, from `main`.
-Combined upstream import of the fork's 2.6.0 and 2.6.1 changes. Release `2.6.1`
+Combined upstream import of the fork's 2.6.0 and 2.6.1 changes. Release `2.6.0`
 (manifest version and tag must match; see Gotchas).
 
 ## Goal and scope
@@ -70,7 +70,7 @@ Handle both with the matching rule in D8, and confirm live in V3.
    gain `wifi_snr`, `wifi_tx_rate`, `wifi_rx_rate`, `wifi_channel`. `switchTopology` stays the
    first source when it exists.
 4. D4 (superseded by upstream import): this work originally lived only on the fork. It is now
-   imported upstream for issue #73, grouped with the 2.6.1 fixes in one PR; version `2.6.1`.
+   imported upstream for issue #73, grouped with the 2.6.1 fixes in one PR; version `2.6.0`.
 5. D5 (upstream decision 2026-12-28): channel utilization is deferred until the meaning of
    `channelUtilization` (busy vs free) is confirmed. The parser field, sensor entity,
    translations, icon, docs, and tests are removed from this change.
@@ -200,7 +200,7 @@ T6. Docs and quality. `docs/USER_GUIDE.md` (new entities and attributes),
     `quality_scale.yaml` only if a rule's status really changes, diagnostics redaction: confirm
     `staInfo` MACs, `bssid`, `ssid` are redacted, add paths if not (with a test). Commit: one.
 — CP2: T3–T6. Stop and report.
-T7 (after CP2 approval, coordinator with user OK). Release `2.6.1`: merge the PR, tag `2.6.1`,
+T7 (after CP2 approval, coordinator with user OK). Release `2.6.0`: merge the PR, tag `2.6.0`,
     and attach `firewalla_local.zip`.
 
 ## Checkpoints
@@ -246,7 +246,19 @@ T7 (after CP2 approval, coordinator with user OK). Release `2.6.1`: merge the PR
   with the 2.6.1 fixes in one PR. Channel utilization deferred and removed per D5; F2 fixed
   (neutral icons) and F3 fixed (band/SSID client counts return `None` when `staInfo` is absent);
   F1, F4, and F5 remain follow-ups. Diagnostics numbered-token change kept (D3).
+- Attribute-first refactoring (2026-12-28, `ccpk1/issue73-wifi-fixes`): per-AP sensor entities
+  (`Clients`, `Clients <band>`, `Radio temperature <band>`, `CPU usage`, `Free memory`, `Uptime`,
+  `Latency to Firewalla`, `Uplink speed`) and per-SSID sensor entities (`<SSID> clients`,
+  `<SSID> transmitted/received <band>`) were folded into attributes on the existing `AP Status`,
+  `Health`, and `SSID Status` entities to match the integration's attribute-first pattern. Only
+  one new entity remains per AP (`Health`); per-SSID new entities are zero. `healthy_since` was
+  renamed to `healthy_since_at` / `healthy_since_at_timestamp` and moved to `Health`; `Uptime`
+  became `booted_at` / `booted_at_timestamp`. The AP and SSID reconcilers now keep only status
+  and Health (AP) or status and switch (SSID) unique IDs, retiring previously created AP/SSID
+  sensor entries.
 
 ## Done
 
-Upstream PR prepared for issue #73, grouped with the 2.6.1 fixes. Release `2.6.1`.
+Upstream PR prepared for issue #73, grouped with the 2.6.1 fixes. Release `2.6.0`; follow-up
+branch `ccpk1/issue73-wifi-fixes` aligns AP/SSID telemetry with the attribute-first entity
+pattern.

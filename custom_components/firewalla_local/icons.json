@@ -29,39 +29,6 @@
       },
       "system_status": {
         "default": "mdi:router-network"
-      },
-      "ap_clients": {
-        "default": "mdi:account-multiple"
-      },
-      "ap_clients_band": {
-        "default": "mdi:account-multiple"
-      },
-      "ap_radio_temperature": {
-        "default": "mdi:thermometer"
-      },
-      "ap_cpu_usage": {
-        "default": "mdi:cpu-64-bit"
-      },
-      "ap_free_memory": {
-        "default": "mdi:memory"
-      },
-      "ap_uptime": {
-        "default": "mdi:clock-outline"
-      },
-      "ap_latency": {
-        "default": "mdi:timer-outline"
-      },
-      "ap_uplink_speed": {
-        "default": "mdi:ethernet"
-      },
-      "ssid_clients": {
-        "default": "mdi:account-multiple"
-      },
-      "ssid_tx_bytes": {
-        "default": "mdi:swap-vertical"
-      },
-      "ssid_rx_bytes": {
-        "default": "mdi:swap-vertical"
       }
     },
     "switch": {

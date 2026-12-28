@@ -23,6 +23,8 @@ from .const import (
     ATTR_ALARM_PENDING_COUNT,
     ATTR_ALARM_TYPE,
     ATTR_AP_BACKHAUL_STATE,
+    ATTR_AP_BOOTED_AT,
+    ATTR_AP_BOOTED_AT_TIMESTAMP,
     ATTR_AP_CHANNEL_2G,
     ATTR_AP_CHANNEL_5G,
     ATTR_AP_CHANNEL_6G,
@@ -30,21 +32,32 @@ from .const import (
     ATTR_AP_CHANNEL_WIDTH_5G,
     ATTR_AP_CHANNEL_WIDTH_6G,
     ATTR_AP_CLIENT_COUNT,
+    ATTR_AP_CLIENT_COUNT_2G,
+    ATTR_AP_CLIENT_COUNT_5G,
+    ATTR_AP_CLIENT_COUNT_6G,
     ATTR_AP_COUNTRY,
+    ATTR_AP_CPU_USAGE_PERCENT,
     ATTR_AP_DISABLE_ACL,
     ATTR_AP_FIRMWARE_VERSION,
-    ATTR_AP_HEALTHY_SINCE,
-    ATTR_AP_HEALTHY_SINCE_TIMESTAMP,
+    ATTR_AP_FREE_MEMORY_PERCENT,
+    ATTR_AP_HEALTHY,
+    ATTR_AP_HEALTHY_SINCE_AT,
+    ATTR_AP_HEALTHY_SINCE_AT_TIMESTAMP,
+    ATTR_AP_LATENCY_MS,
     ATTR_AP_LED,
     ATTR_AP_MESH_MODE,
     ATTR_AP_MODEL,
     ATTR_AP_NAME,
     ATTR_AP_PAUSE_WIFI,
+    ATTR_AP_RADIO_TEMPERATURE_2G,
+    ATTR_AP_RADIO_TEMPERATURE_5G,
+    ATTR_AP_RADIO_TEMPERATURE_6G,
     ATTR_AP_TIMEZONE,
     ATTR_AP_TX_POWER,
     ATTR_AP_TX_POWER_2G,
     ATTR_AP_TX_POWER_5G,
     ATTR_AP_TX_POWER_6G,
+    ATTR_AP_UPLINK_SPEED_MBPS,
     ATTR_AP_UPSTREAM_RSSI,
     ATTR_AP_UPSTREAM_RX_RATE,
     ATTR_AP_UPSTREAM_TX_RATE,
@@ -66,10 +79,17 @@ from .const import (
     ATTR_NETWORK_USAGE,
     ATTR_NETWORK_VLAN_ID,
     ATTR_SSID_BAND,
+    ATTR_SSID_CLIENT_COUNT,
     ATTR_SSID_ENCRYPTION,
     ATTR_SSID_INTERFACE,
     ATTR_SSID_NAME,
     ATTR_SSID_PAUSED,
+    ATTR_SSID_RECEIVED_BYTES_2G,
+    ATTR_SSID_RECEIVED_BYTES_5G,
+    ATTR_SSID_RECEIVED_BYTES_6G,
+    ATTR_SSID_TRANSMITTED_BYTES_2G,
+    ATTR_SSID_TRANSMITTED_BYTES_5G,
+    ATTR_SSID_TRANSMITTED_BYTES_6G,
     ATTR_SSID_VLAN_ID,
     ATTR_SSID_WPA3,
     ATTR_SYSTEM_BLUETOOTH_MAC,
@@ -517,8 +537,9 @@ class FirewallaAccessPointStatusBinarySensor(_FirewallaAccessPointBinarySensor):
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
-        """Return stable access-point status metadata attributes."""
+        """Return stable access-point status and live telemetry attributes."""
         ap_status = self._ap_status
+        ap_live = self._ap_live
         return {
             **self.build_state_attributes(TRANS_KEY_PURPOSE_AP_STATUS),
             ATTR_AP_NAME: (ap_status.name if ap_status is not None else None),
@@ -570,17 +591,47 @@ class FirewallaAccessPointStatusBinarySensor(_FirewallaAccessPointBinarySensor):
             ATTR_AP_CLIENT_COUNT: (
                 ap_status.client_count if ap_status is not None else None
             ),
+            ATTR_AP_CLIENT_COUNT_2G: (
+                self.wireless_manager.get_ap_band_client_count(self._asset_id, "2g")
+            ),
+            ATTR_AP_CLIENT_COUNT_5G: (
+                self.wireless_manager.get_ap_band_client_count(self._asset_id, "5g")
+            ),
+            ATTR_AP_CLIENT_COUNT_6G: (
+                self.wireless_manager.get_ap_band_client_count(self._asset_id, "6g")
+            ),
+            ATTR_AP_RADIO_TEMPERATURE_2G: (
+                ap_live.temperature_by_band.get("2g") if ap_live is not None else None
+            ),
+            ATTR_AP_RADIO_TEMPERATURE_5G: (
+                ap_live.temperature_by_band.get("5g") if ap_live is not None else None
+            ),
+            ATTR_AP_RADIO_TEMPERATURE_6G: (
+                ap_live.temperature_by_band.get("6g") if ap_live is not None else None
+            ),
+            ATTR_AP_CPU_USAGE_PERCENT: (
+                ap_live.cpu_percent if ap_live is not None else None
+            ),
+            ATTR_AP_FREE_MEMORY_PERCENT: (
+                ap_live.free_memory_percent if ap_live is not None else None
+            ),
+            ATTR_AP_LATENCY_MS: (ap_live.latency_ms if ap_live is not None else None),
+            ATTR_AP_UPLINK_SPEED_MBPS: (
+                ap_live.uplink_speed_mbps if ap_live is not None else None
+            ),
+            ATTR_AP_BOOTED_AT: (
+                iso_instant(ap_live.boot_time) if ap_live is not None else None
+            ),
+            ATTR_AP_BOOTED_AT_TIMESTAMP: (
+                ap_live.boot_time.timestamp()
+                if ap_live is not None and ap_live.boot_time is not None
+                else None
+            ),
             ATTR_AP_FIRMWARE_VERSION: (
                 ap_status.firmware_version if ap_status is not None else None
             ),
             ATTR_AP_BACKHAUL_STATE: (
                 ap_status.backhaul_state if ap_status is not None else None
-            ),
-            ATTR_AP_HEALTHY_SINCE: (
-                iso_instant(ap_status.healthy_since) if ap_status is not None else None
-            ),
-            ATTR_AP_HEALTHY_SINCE_TIMESTAMP: (
-                ap_status.healthy_since if ap_status is not None else None
             ),
             ATTR_AP_UPSTREAM_RSSI: (
                 list(ap_status.upstream_rssi)
@@ -629,8 +680,18 @@ class FirewallaAccessPointHealthBinarySensor(_FirewallaAccessPointBinarySensor):
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
-        """Return bounded metadata attributes."""
-        return self.build_state_attributes(TRANS_KEY_PURPOSE_AP_HEALTH)
+        """Return bounded health state and metadata attributes."""
+        live = self._ap_live
+        return {
+            **self.build_state_attributes(TRANS_KEY_PURPOSE_AP_HEALTH),
+            ATTR_AP_HEALTHY: live.healthy if live is not None else None,
+            ATTR_AP_HEALTHY_SINCE_AT: (
+                iso_instant(live.healthy_since) if live is not None else None
+            ),
+            ATTR_AP_HEALTHY_SINCE_AT_TIMESTAMP: (
+                live.healthy_since if live is not None else None
+            ),
+        }
 
 
 class FirewallaNetworkBinarySensor(FirewallaEntity, BinarySensorEntity):
@@ -981,17 +1042,53 @@ class FirewallaSsidBinarySensor(FirewallaEntity, BinarySensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
-        """Return bounded SSID metadata attributes."""
+        """Return bounded SSID metadata and live traffic attributes."""
         profile = self._profile
+        ssid = profile.ssid if profile is not None else None
         return {
             **self.build_state_attributes(TRANS_KEY_PURPOSE_SSID),
-            ATTR_SSID_NAME: (profile.ssid if profile is not None else None),
+            ATTR_SSID_NAME: ssid,
             ATTR_SSID_BAND: (profile.band if profile is not None else None),
             ATTR_SSID_ENCRYPTION: (profile.encryption if profile is not None else None),
             ATTR_SSID_WPA3: (profile.wpa3 if profile is not None else None),
             ATTR_SSID_VLAN_ID: (profile.vlan if profile is not None else None),
             ATTR_SSID_INTERFACE: (profile.interface if profile is not None else None),
             ATTR_SSID_PAUSED: (profile.paused if profile is not None else None),
+            ATTR_SSID_CLIENT_COUNT: (
+                self.wireless_manager.get_ssid_client_count(ssid)
+                if ssid is not None
+                else None
+            ),
+            ATTR_SSID_TRANSMITTED_BYTES_2G: (
+                self.wireless_manager.get_ssid_band_tx_bytes(ssid, "2g")
+                if ssid is not None
+                else None
+            ),
+            ATTR_SSID_TRANSMITTED_BYTES_5G: (
+                self.wireless_manager.get_ssid_band_tx_bytes(ssid, "5g")
+                if ssid is not None
+                else None
+            ),
+            ATTR_SSID_TRANSMITTED_BYTES_6G: (
+                self.wireless_manager.get_ssid_band_tx_bytes(ssid, "6g")
+                if ssid is not None
+                else None
+            ),
+            ATTR_SSID_RECEIVED_BYTES_2G: (
+                self.wireless_manager.get_ssid_band_rx_bytes(ssid, "2g")
+                if ssid is not None
+                else None
+            ),
+            ATTR_SSID_RECEIVED_BYTES_5G: (
+                self.wireless_manager.get_ssid_band_rx_bytes(ssid, "5g")
+                if ssid is not None
+                else None
+            ),
+            ATTR_SSID_RECEIVED_BYTES_6G: (
+                self.wireless_manager.get_ssid_band_rx_bytes(ssid, "6g")
+                if ssid is not None
+                else None
+            ),
         }
 
 

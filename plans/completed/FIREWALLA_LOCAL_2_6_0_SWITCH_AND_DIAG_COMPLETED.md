@@ -1,4 +1,4 @@
-# 2.6.1: no AP sensors on switches; diagnostics keep distinct IDs
+# 2.6.0 release fixes: no AP sensors on switches; diagnostics keep distinct IDs
 
 Branch: `ccpk1/issue73-ap7-live-data` on `ccpk1/firewalla-local-ha`, from `main`.
 Combined upstream import with `FIREWALLA_LOCAL_AP7_LIVE_DATA_COMPLETED.md`. Issue #73.
@@ -25,7 +25,7 @@ Out of scope: the switch "AP status" entity (keep as is), switch-specific featur
 
 ## Decisions
 
-1. D1 (user): fix both in one release, `2.6.1`.
+1. D1 (user): fix both in one release, `2.6.0` (combined with the fork's 2.6.0 changes).
 2. D2 (planner): an asset gets the 2.6.0 AP-only entities (`Health` binary sensor and every AP sensor
    in `sensor.py`) only when it is an access point. Rule, in one helper on
    `FirewallaAccessPoint` (e.g. `is_access_point`): model starts with `fwap` → yes; model starts with
@@ -44,7 +44,7 @@ Out of scope: the switch "AP status" entity (keep as is), switch-specific featur
    `bssid` tie together. Normalize MACs before mapping (case, `-` vs `:`) so the same device gets one
    token. No hashing, no originals in the output, numbering by first appearance (deterministic for
    the same payload order). Keys are therefore never merged.
-5. D5 (planner): version `2.6.1` in `manifest.json` and `pyproject.toml` (release tests need plain
+5. D5 (planner): version `2.6.0` in `manifest.json` and `pyproject.toml` (release tests need plain
    semver and a match).
 
 ## Allowed visible changes
@@ -69,7 +69,7 @@ Out of scope: the switch "AP status" entity (keep as is), switch-specific featur
   key, `assetUID` and `mac` maps to one token; upper/lower case and `-`/`:` forms map to one token;
   output contains no original MAC/IP/email; existing redaction tests updated only where they assert the
   old literal placeholder.
-- V3 (live, user, after 2.6.1 install): the 14 switch entities are gone; AP entities unchanged;
+- V3 (live, user, after 2.6.0 install): the 14 switch entities are gone; AP entities unchanged;
   a new diagnostics download shows 3 entries under `networkConfig.apc.assets`.
 
 ## Tasks in order
@@ -78,9 +78,9 @@ T1. Switches. `managers/wireless_manager.py` (D2 helper), `sensor.py` and `binar
     create AP-only entities when D2 passes), `managers/integration_manager.py` (D3), tests. One commit.
 T2. Diagnostics redaction. `helpers/init_payload_redaction.py` (D4), `diagnostics.py` only if the
     call site needs a fresh token map per download, tests. One commit.
-T3. Version `2.6.1` in `custom_components/firewalla_local/manifest.json` and `pyproject.toml`. One commit.
+T3. Version `2.6.0` in `custom_components/firewalla_local/manifest.json` and `pyproject.toml`. One commit.
 — CP1: T1–T3. Stop and report.
-T4 (coordinator, after CP1 approval): merge the grouped PR, tag `2.6.1`, publish the release
+T4 (coordinator, after CP1 approval): merge the grouped PR, tag `2.6.0`, publish the release
     with `firewalla_local.zip`.
 
 ## Checkpoints

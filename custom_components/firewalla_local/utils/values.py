@@ -58,7 +58,7 @@ def normalized_int(value: object) -> int | None:
     if isinstance(value, int):
         return value
     if isinstance(value, float):
-        return int(value)
+        return int(value) if isfinite(value) else None
     if isinstance(value, str):
         stripped_value = value.strip()
         if not stripped_value:

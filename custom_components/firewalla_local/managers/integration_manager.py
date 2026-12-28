@@ -2555,7 +2555,9 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                     manufacturer=MANUFACTURER,
                     model=_TRACKED_CLIENT_DEVICE_MODEL,
                     serial_number=dr.format_mac(mac),
-                    via_device_id=router_device.id,
+                    **via_device_kwargs(
+                        router_device.id, self.build_primary_device_identifier()
+                    ),
                 )
 
         for device in dr.async_entries_for_config_entry(
@@ -2625,7 +2627,9 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                     manufacturer=MANUFACTURER,
                     model=ap.model or "fwap",
                     serial_number=dr.format_mac(ap.asset_id),
-                    via_device_id=router_device.id,
+                    **via_device_kwargs(
+                        router_device.id, self.build_primary_device_identifier()
+                    ),
                 )
 
         # Prune devices not owned by this reconciler. Each device family
@@ -2751,35 +2755,28 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             entity_registry.async_remove(entity_entry.entity_id)
 
     async def async_reconcile_ap_entities(self, asset_ids: tuple[str, ...]) -> None:
-        """Remove stale access-point registry entries and non-AP dead sensors."""
+        """Retain only AP status and Health entities; remove stale AP entries."""
         entity_registry = er.async_get(self.coordinator.hass)
         wireless_manager = self.coordinator.wireless_manager
-        ap_asset_ids: list[str] = []
-        status_only_asset_ids: list[str] = []
+        expected_unique_ids: set[str] = set()
         for asset_id in asset_ids:
+            expected_unique_ids.add(
+                self.build_entity_unique_id(
+                    object_id=f"ap_{asset_id}_system_status",
+                    suffix=ENTITY_SUFFIX_BINARY_SENSOR,
+                )
+            )
             if (
                 wireless_manager is not None
                 and wireless_manager.get_access_point(asset_id) is not None
-                and not wireless_manager.is_access_point(asset_id)
+                and wireless_manager.is_access_point(asset_id)
             ):
-                status_only_asset_ids.append(asset_id)
-            else:
-                ap_asset_ids.append(asset_id)
-
-        expected_prefixes = tuple(
-            self.build_entity_unique_id(
-                object_id=f"ap_{asset_id}",
-                suffix="",
-            )
-            for asset_id in ap_asset_ids
-        )
-        expected_status_unique_ids = {
-            self.build_entity_unique_id(
-                object_id=f"ap_{asset_id}_system_status",
-                suffix=ENTITY_SUFFIX_BINARY_SENSOR,
-            )
-            for asset_id in status_only_asset_ids
-        }
+                expected_unique_ids.add(
+                    self.build_entity_unique_id(
+                        object_id=f"ap_{asset_id}_health",
+                        suffix=ENTITY_SUFFIX_BINARY_SENSOR,
+                    )
+                )
 
         for entity_entry in er.async_entries_for_config_entry(
             entity_registry,
@@ -2789,11 +2786,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 continue
             if "_ap_" not in entity_entry.unique_id:
                 continue
-            if expected_prefixes and entity_entry.unique_id.startswith(
-                expected_prefixes
-            ):
-                continue
-            if entity_entry.unique_id in expected_status_unique_ids:
+            if entity_entry.unique_id in expected_unique_ids:
                 continue
 
             entity_registry.async_remove(entity_entry.entity_id)
@@ -2801,15 +2794,21 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
     async def async_reconcile_ssid_entities(
         self, profile_uuids: tuple[str, ...]
     ) -> None:
-        """Remove stale SSID registry entries when profiles disappear."""
+        """Retain only SSID status and toggle entities; remove stale SSID entries."""
         entity_registry = er.async_get(self.coordinator.hass)
-        expected_prefixes = tuple(
+        expected_unique_ids = {
             self.build_entity_unique_id(
                 object_id=f"ssid_{profile_uuid}",
-                suffix="",
+                suffix=ENTITY_SUFFIX_BINARY_SENSOR,
             )
             for profile_uuid in profile_uuids
-        )
+        } | {
+            self.build_entity_unique_id(
+                object_id=f"ssid_{profile_uuid}",
+                suffix=ENTITY_SUFFIX_SWITCH,
+            )
+            for profile_uuid in profile_uuids
+        }
 
         for entity_entry in er.async_entries_for_config_entry(
             entity_registry,
@@ -2819,7 +2818,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 continue
             if "_ssid_" not in entity_entry.unique_id:
                 continue
-            if entity_entry.unique_id.startswith(expected_prefixes):
+            if entity_entry.unique_id in expected_unique_ids:
                 continue
 
             entity_registry.async_remove(entity_entry.entity_id)
