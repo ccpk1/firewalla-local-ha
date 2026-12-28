@@ -11190,6 +11190,83 @@ async def test_get_rules_names_a_tag_scoped_rule_without_the_protocol_sentinel(
     assert rule["name"] == "block internet for Quarantine"
 
 
+async def test_get_rules_names_host_scoped_internet_block_and_keeps_scope(
+    hass: HomeAssistant,
+) -> None:
+    """Test a host-scoped Internet Block rule is named by host and keeps `scope`."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+    )
+    entry.add_to_hass(hass)
+    snapshot = FirewallaRuntimeSnapshot(
+        appliance_identity=FirewallaApplianceIdentityInput(
+            host="192.168.200.1",
+            group_name="Firewalla",
+            device_name=None,
+            model="gold",
+            serial_number="serial-123",
+            software_version="1.0.0",
+        ),
+        appliance_runtime=FirewallaApplianceRuntimeInput(),
+        policy_rules=(
+            FirewallaPolicyRule(
+                rule_id="813",
+                action="block",
+                target="TAG",
+                target_type="mac",
+                direction="bidirection",
+                enabled=True,
+                purpose=None,
+                scope=("A0:9F:10:68:0D:3C",),
+                target_name="Wopet [A0:9F:10:68:0D:3C]",
+                dnsmasq_only=True,
+            ),
+        ),
+        exception_rule_count=0,
+        hosts=(_box_host(),),
+    )
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        response = await hass.services.async_call(
+            DOMAIN,
+            SERVICE_GET_RULES,
+            {SERVICE_FIELD_CONFIG_ENTRY_ID: entry.entry_id},
+            blocking=True,
+            return_response=True,
+        )
+
+    assert response is not None
+    rule = response["rules"][0]
+    assert rule["name"] == "block internet for Wopet [A0:9F:10:68:0D:3C]"
+    assert rule["target"] is None
+    assert "TAG" not in json.dumps(rule)
+    assert rule["scope"] == ["A0:9F:10:68:0D:3C"]
+    assert rule["applies_to"] == []
+    assert rule["applies_to_kind"] == []
+
+
 async def test_get_rules_keeps_the_target_of_a_targeted_rule(
     hass: HomeAssistant,
 ) -> None:

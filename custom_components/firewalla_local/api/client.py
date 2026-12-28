@@ -65,6 +65,7 @@ from ..utils.host_policy import (
     resolve_host_policy_emergency_access,
     resolve_host_policy_monitoring,
 )
+from ..utils.mac import normalize_mac_address
 from ..utils.network import build_network_inventory
 from ..utils.values import (
     normalized_bool,
@@ -2815,7 +2816,15 @@ class FirewallaApiClient:
                     if resolved_tags:
                         return ", ".join(resolved_tags)
 
-            return hosts.get(target)
+                # A host-scoped Internet Block carries the TAG sentinel with
+                # the host MACs in `scope` and no `tag`, so the host lookup is
+                # the remaining way to name it.
+                if scope_name := self._resolve_host_scope_name(raw_rule, hosts=hosts):
+                    return scope_name
+                return None
+
+            mac_key = normalize_mac_address(target) or target
+            return hosts.get(mac_key)
 
         if target_type == _RULE_TARGET_TYPE_NETWORK:
             return networks.get(target)
@@ -2838,6 +2847,41 @@ class FirewallaApiClient:
                 return target.replace("_", " ")
 
         return None
+
+    def _resolve_host_scope_name(
+        self,
+        raw_rule: dict[str, object],
+        *,
+        hosts: dict[str, str],
+    ) -> str | None:
+        """Build a readable label for a rule scoped by host MACs in `scope`.
+
+        The box expresses a per-host Internet Block as the `TAG` sentinel target
+        with the host MACs in `scope` and no `tag` list. Each MAC resolves to
+        `host_name [MAC]` so the host name and stable identity both appear;
+        an unknown host, or one whose name is its own MAC, renders as the MAC
+        alone rather than dropping the label back to a bare action.
+        """
+        raw_scope = raw_rule.get(_RAW_RULE_SCOPE_KEY)
+        if not isinstance(raw_scope, list):
+            return None
+
+        labels: list[str] = []
+        for raw_mac in raw_scope:
+            if not isinstance(raw_mac, str):
+                continue
+            mac_key = normalize_mac_address(raw_mac)
+            if mac_key is None:
+                continue
+            host_name = hosts.get(mac_key)
+            display = (
+                f"{host_name} [{mac_key}]"
+                if host_name is not None and host_name.casefold() != mac_key.casefold()
+                else mac_key
+            )
+            labels.append(display)
+
+        return ", ".join(dict.fromkeys(labels)) or None
 
     def _coerce_float(self, value: object) -> float | None:
         """Coerce a Firewalla numeric-like value to float.
@@ -3176,7 +3220,10 @@ class FirewallaApiClient:
             appliance_runtime=self._extract_appliance_runtime(data),
             policy_rules=self._normalize_policy_rules(
                 data,
-                host_lookup={host.mac: host.host_name for host in hosts},
+                host_lookup={
+                    normalize_mac_address(host.mac) or host.mac: host.host_name
+                    for host in hosts
+                },
             ),
             exception_rule_count=self._count_exception_rules(data),
             hosts=hosts,

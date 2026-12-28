@@ -173,6 +173,10 @@ are for rules the user does not intend to keep. Within the Firewalla app an
 id change is invisible, because the app addresses a rule by its contents; the id
 matters because it is the link this integration holds.
 
+Operational guidance: create a rule you intend to control as an **always block**
+in the app and pause it from Home Assistant, rather than using the app's timed
+block options. Timed blocks are temporary rules that expire and lose their id.
+
 ## Switch eligibility model
 
 Switch eligibility should be driven by control semantics first and presentation
@@ -284,6 +288,7 @@ Interpretation rules:
 - affiliated user identity is the first-choice readable name for user-scoped applicability when Firewalla models that scope through a backing group
 - backing group names are evidence of the underlying payload shape, not the default user-facing label
 - app-backed category rules should prefer `app_name` over raw `TLX-*` target slugs on user-facing surfaces
+- a host-scoped Internet Block rule (`target: TAG` with `type: mac`, no `tag`, and host MACs in `scope`) resolves its readable name from host inventory as `<host_name> [<MAC>]`; an unknown host, or a host whose name is its own MAC, renders as the MAC alone. Host scope stays in `scope`; `applies_to` / `applies_to_kind` remain for tag-backed group, user, and network scope
 
 ### Timing and expiry metadata
 

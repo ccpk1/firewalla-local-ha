@@ -566,10 +566,12 @@ Reads that tell you what exists — the first step before any control action.
   switched off in the Firewalla app are the same state, because the box keeps only
   enabled/disabled and puts the boundary in `idleTs`.
   `target` is **`null` for a tag-scoped rule** rather than the box's `TAG`
-  sentinel: such a rule has no target, and its scope is fully described by
-  `applies_to` + `applies_to_kind` + `tag_refs`. Publishing the sentinel put the
-  protocol's own word where a caller expects a host, label or address it can
-  match on. For every other rule `target` is the real value — often the only
+  sentinel: such a rule has no target, and a group/user rule's scope is fully
+  described by `applies_to` + `applies_to_kind` + `tag_refs`. A host-scoped
+  Internet Block is also `TAG`-backed but carries its host MACs in `scope` and
+  is named `block internet for <host> [<MAC>]`; it is not listed in `applies_to`.
+  Publishing the sentinel put the protocol's own word where a caller expects a
+  host, label or address it can match on. For every other rule `target` is the real value — often the only
   place it appears, since 94 of 127 rules on the dev box carry a `target` that
   differs from `target_name` and many have no `target_name` at all.
   `applies_to_kind` names what each `applies_to` entry is (`group`, `user`,

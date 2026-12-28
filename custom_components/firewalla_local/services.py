@@ -1022,12 +1022,13 @@ def _serialize_rule_summary(rule: FirewallaPolicyRule) -> JsonObjectType:
         "pause_until": iso_instant(rule.pause_until),
         "pause_until_timestamp": rule.pause_until,
         "pause_remaining_seconds": rule.pause_remaining_seconds,
-        # A rule either targets a value or is scoped by a group/user, never both.
-        # The box signals the second case with the literal `TAG` in `target`,
-        # which is its own word and must not be published as if it were a target
-        # -- a caller cannot tell a sentinel from a host or label named `TAG`.
-        # The scope is fully described by `applies_to` / `applies_to_kind` /
-        # `tag_refs`, so `target` is absent rather than sentinel-bearing.
+        # The box signals a group/user/host-scoped rule with the literal `TAG` in
+        # `target`, which is its own word and must not be published as if it were
+        # a target -- a caller cannot tell a sentinel from a host or label named
+        # `TAG`. A tag-scoped rule's scope is described by `applies_to` /
+        # `applies_to_kind` / `tag_refs`; a host-scoped Internet Block carries
+        # the host MACs in `scope` and names the host in `target_name`. Either
+        # way `target` is absent rather than sentinel-bearing.
         "target": None if rule.is_tag_scoped else rule.target,
         "target_name": rule.target_name,
         "target_type": rule.target_type,
