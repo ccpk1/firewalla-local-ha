@@ -6,18 +6,26 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE
+from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.firewalla_local.const import (
+    ATTR_AP_BACKHAUL_STATE,
     ATTR_AP_CHANNEL_2G,
     ATTR_AP_CHANNEL_5G,
+    ATTR_AP_CHANNEL_6G,
+    ATTR_AP_CHANNEL_WIDTH_2G,
+    ATTR_AP_CHANNEL_WIDTH_5G,
+    ATTR_AP_CHANNEL_WIDTH_6G,
     ATTR_AP_CLIENT_COUNT,
     ATTR_AP_COUNTRY,
     ATTR_AP_DISABLE_ACL,
+    ATTR_AP_FIRMWARE_VERSION,
+    ATTR_AP_HEALTHY_SINCE,
+    ATTR_AP_HEALTHY_SINCE_TIMESTAMP,
     ATTR_AP_LED,
     ATTR_AP_MESH_MODE,
     ATTR_AP_MODEL,
@@ -25,6 +33,12 @@ from custom_components.firewalla_local.const import (
     ATTR_AP_PAUSE_WIFI,
     ATTR_AP_TIMEZONE,
     ATTR_AP_TX_POWER,
+    ATTR_AP_TX_POWER_2G,
+    ATTR_AP_TX_POWER_5G,
+    ATTR_AP_TX_POWER_6G,
+    ATTR_AP_UPSTREAM_RSSI,
+    ATTR_AP_UPSTREAM_RX_RATE,
+    ATTR_AP_UPSTREAM_TX_RATE,
     ATTR_INTEGRATION,
     ATTR_NETWORK_BLOCK_ICMP,
     ATTR_NETWORK_DHCP,
@@ -72,8 +86,12 @@ from custom_components.firewalla_local.const import (
     ATTR_WATCHED_DEVICE_UPLOAD_USAGE,
     ATTR_WATCHED_DEVICE_WIFI_AP,
     ATTR_WATCHED_DEVICE_WIFI_BAND,
+    ATTR_WATCHED_DEVICE_WIFI_CHANNEL,
     ATTR_WATCHED_DEVICE_WIFI_RSSI,
+    ATTR_WATCHED_DEVICE_WIFI_RX_RATE,
+    ATTR_WATCHED_DEVICE_WIFI_SNR,
     ATTR_WATCHED_DEVICE_WIFI_SSID,
+    ATTR_WATCHED_DEVICE_WIFI_TX_RATE,
     CONF_AID,
     CONF_EID,
     CONF_ENABLE_NETWORK_ENTITIES,
@@ -480,6 +498,279 @@ async def test_watched_device_binary_sensor_exposes_wifi_attributes(
     assert watched_state.attributes[ATTR_WATCHED_DEVICE_WIFI_BAND] == "5g"
     assert watched_state.attributes[ATTR_WATCHED_DEVICE_WIFI_RSSI] == -51
     assert watched_state.attributes[ATTR_WATCHED_DEVICE_WIFI_AP] == "Main Floor"
+
+
+async def test_watched_device_binary_sensor_falls_back_to_stainfo_when_topology_missing(
+    hass: HomeAssistant,
+) -> None:
+    """Test watched device falls back to staInfo when switchTopology is absent."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={CONF_WATCHED_DEVICES: ["02:00:00:00:AA:01", "02:00:00:00:AA:02"]},
+    )
+    entry.add_to_hass(hass)
+
+    snapshot = _snapshot_with_hosts(
+        FirewallaHostRuntime(
+            mac="02:00:00:00:AA:01",
+            host_name="Phone",
+            ip_address="192.0.2.10",
+            group_name=None,
+            network_name="LAN",
+            connection_type="phone",
+            last_active=1700003600.0,
+            download_bytes=100,
+            upload_bytes=200,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="02:00:00:00:AA:02",
+            host_name="Sensor",
+            ip_address="192.0.2.11",
+            group_name=None,
+            network_name="LAN",
+            connection_type="iot",
+            last_active=1700003600.0,
+            download_bytes=10,
+            upload_bytes=20,
+            stale=False,
+        ),
+    )
+
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Lab AP"},
+                    }
+                }
+            }
+        },
+        "hosts": [
+            {
+                "mac": "02:00:00:00:AA:01",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "ssid": "TestNet",
+                    "band": "6g",
+                    "channel": 5,
+                    "rssi": -53,
+                    "snr": 40,
+                    "txRate": 1440,
+                    "rxRate": 1200,
+                },
+            },
+            {
+                "mac": "02:00:00:00:AA:02",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "ssid": "TestNet",
+                    "rssi": -72,
+                },
+            },
+        ],
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    phone = _binary_sensor_state_for_unique_suffix(
+        hass, "_02:00:00:00:AA:01_binary_sensor"
+    )
+    assert phone.attributes[ATTR_WATCHED_DEVICE_TOPOLOGY_CONNECTION_TYPE] == "wireless"
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_SSID] == "TestNet"
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_BAND] == "6g"
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_RSSI] == -53
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_AP] == "Lab AP"
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_CHANNEL] == 5
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_SNR] == 40
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_TX_RATE] == 1440
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_RX_RATE] == 1200
+
+    sensor = _binary_sensor_state_for_unique_suffix(
+        hass, "_02:00:00:00:AA:02_binary_sensor"
+    )
+    assert sensor.attributes[ATTR_WATCHED_DEVICE_TOPOLOGY_CONNECTION_TYPE] == "wireless"
+    assert sensor.attributes[ATTR_WATCHED_DEVICE_WIFI_SSID] == "TestNet"
+    assert sensor.attributes[ATTR_WATCHED_DEVICE_WIFI_RSSI] == -72
+    assert sensor.attributes[ATTR_WATCHED_DEVICE_WIFI_BAND] is None
+    assert sensor.attributes[ATTR_WATCHED_DEVICE_WIFI_CHANNEL] is None
+    assert sensor.attributes[ATTR_WATCHED_DEVICE_WIFI_SNR] is None
+    assert sensor.attributes[ATTR_WATCHED_DEVICE_WIFI_TX_RATE] is None
+    assert sensor.attributes[ATTR_WATCHED_DEVICE_WIFI_RX_RATE] is None
+
+
+async def test_watched_device_binary_sensor_topology_wins_over_stainfo(
+    hass: HomeAssistant,
+) -> None:
+    """Test switchTopology stays primary when both topology and staInfo exist."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={CONF_WATCHED_DEVICES: ["02:00:00:00:AA:01", "02:00:00:00:AA:02"]},
+    )
+    entry.add_to_hass(hass)
+
+    snapshot = _snapshot_with_hosts(
+        FirewallaHostRuntime(
+            mac="02:00:00:00:AA:01",
+            host_name="Phone",
+            ip_address="192.0.2.10",
+            group_name=None,
+            network_name="LAN",
+            connection_type="phone",
+            last_active=1700003600.0,
+            download_bytes=100,
+            upload_bytes=200,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="02:00:00:00:AA:02",
+            host_name="Desktop",
+            ip_address="192.0.2.12",
+            group_name=None,
+            network_name="LAN",
+            connection_type="desktop",
+            last_active=1700003600.0,
+            download_bytes=100,
+            upload_bytes=200,
+            stale=False,
+        ),
+    )
+
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Lab AP"},
+                    }
+                }
+            }
+        },
+        "switchTopology": {
+            "info": {
+                "tree": [
+                    {
+                        "mac": "02:00:00:00:00:01",
+                        "type": "box",
+                        "children": [
+                            {
+                                "mac": "02:00:00:00:01:01",
+                                "name": "Lab AP",
+                                "type": "ap",
+                                "children": [
+                                    {
+                                        "mac": "02:00:00:00:AA:01",
+                                        "type": "device",
+                                        "connectionType": "wireless",
+                                        "ssid": "TopNet",
+                                        "band": "5g",
+                                        "rssi": -48,
+                                    },
+                                    {
+                                        "mac": "02:00:00:00:AA:02",
+                                        "type": "device",
+                                        "connectionType": "wired",
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+        "hosts": [
+            {
+                "mac": "02:00:00:00:AA:01",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "ssid": "StaNet",
+                    "band": "6g",
+                    "channel": 36,
+                    "rssi": -70,
+                    "snr": 38,
+                    "txRate": 866,
+                    "rxRate": 780,
+                },
+            },
+            {
+                "mac": "02:00:00:00:AA:02",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "ssid": "StaNet",
+                    "snr": 30,
+                },
+            },
+        ],
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    phone = _binary_sensor_state_for_unique_suffix(
+        hass, "_02:00:00:00:AA:01_binary_sensor"
+    )
+    assert phone.attributes[ATTR_WATCHED_DEVICE_TOPOLOGY_CONNECTION_TYPE] == "wireless"
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_SSID] == "TopNet"
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_BAND] == "5g"
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_RSSI] == -48
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_AP] == "Lab AP"
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_CHANNEL] == 36
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_SNR] == 38
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_TX_RATE] == 866
+    assert phone.attributes[ATTR_WATCHED_DEVICE_WIFI_RX_RATE] == 780
+
+    wired = _binary_sensor_state_for_unique_suffix(
+        hass, "_02:00:00:00:AA:02_binary_sensor"
+    )
+    assert wired.attributes[ATTR_WATCHED_DEVICE_TOPOLOGY_CONNECTION_TYPE] == "wired"
+    assert ATTR_WATCHED_DEVICE_WIFI_SSID not in wired.attributes
+    assert ATTR_WATCHED_DEVICE_WIFI_SNR not in wired.attributes
 
 
 async def test_watched_device_binary_sensor_is_unavailable_when_host_missing(
@@ -1944,3 +2235,545 @@ async def test_ap_device_removed_when_ap_disappears(
         is not None
     )
     assert entity_registry.async_get(entity_id) is None
+
+
+async def test_ap_status_binary_sensor_exposes_live_attributes_and_stainfo_count(
+    hass: HomeAssistant,
+) -> None:
+    """Test AP status exposes new 6 GHz, txPower, width, and live attributes."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {
+                            "name": "Lab AP",
+                            "channel": {"2g": "1", "5g": "36", "6g": "5"},
+                            "txPower": {"2g": 12, "5g": 16, "6g": 20},
+                            "led": "on",
+                            "country": "US",
+                            "meshMode": "mesh",
+                            "timezone": "UTC",
+                            "pauseWifi": False,
+                            "disableAcl": False,
+                        },
+                    }
+                }
+            }
+        },
+        "assets": {
+            "02:00:00:00:01:01": {
+                "mac": "02:00:00:00:01:01",
+                "version": "1.2.3",
+                "healthy": "Healthy",
+                "healthySince": 1700000100,
+                "backhaulState": "wired",
+                "upstreamRSSIs": [-58],
+                "upstreamRxRates": [866],
+                "upstreamTxRates": [780],
+                "aps": {
+                    "ath0": {
+                        "ssid": "TestNet",
+                        "band": "2g",
+                        "width": 20,
+                        "txBytes": 100,
+                        "rxBytes": 200,
+                    },
+                    "ath1": {
+                        "ssid": "TestNet",
+                        "band": "5g",
+                        "width": 80,
+                        "txBytes": 500,
+                        "rxBytes": 600,
+                    },
+                    "ath2": {
+                        "ssid": "TestNet",
+                        "band": "6g",
+                        "width": 160,
+                        "txBytes": 900,
+                        "rxBytes": 1000,
+                    },
+                },
+            }
+        },
+        "hosts": [
+            {
+                "mac": "02:00:00:00:AA:01",
+                "staInfo": {"assetUID": "02:00:00:00:01:01", "ssid": "TestNet"},
+            },
+            {
+                "mac": "02:00:00:00:AA:02",
+                "staInfo": {"assetUID": "02:00:00:00:01:01", "ssid": "TestNet"},
+            },
+        ],
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = hass.states.get("binary_sensor.lab_ap_ap_status")
+    assert state is not None
+    assert state.state == STATE_ON
+    assert state.attributes[ATTR_AP_CHANNEL_2G] == "1"
+    assert state.attributes[ATTR_AP_CHANNEL_5G] == "36"
+    assert state.attributes[ATTR_AP_CHANNEL_6G] == "5"
+    assert state.attributes[ATTR_AP_TX_POWER] is None
+    assert state.attributes[ATTR_AP_TX_POWER_2G] == 12
+    assert state.attributes[ATTR_AP_TX_POWER_5G] == 16
+    assert state.attributes[ATTR_AP_TX_POWER_6G] == 20
+    assert state.attributes[ATTR_AP_CHANNEL_WIDTH_2G] == 20
+    assert state.attributes[ATTR_AP_CHANNEL_WIDTH_5G] == 80
+    assert state.attributes[ATTR_AP_CHANNEL_WIDTH_6G] == 160
+    assert state.attributes[ATTR_AP_FIRMWARE_VERSION] == "1.2.3"
+    assert state.attributes[ATTR_AP_BACKHAUL_STATE] == "wired"
+    assert state.attributes[ATTR_AP_HEALTHY_SINCE] == "2023-11-14T22:15:00+00:00"
+    assert state.attributes[ATTR_AP_HEALTHY_SINCE_TIMESTAMP] == 1700000100.0
+    assert state.attributes[ATTR_AP_UPSTREAM_RSSI] == [-58]
+    assert state.attributes[ATTR_AP_UPSTREAM_RX_RATE] == [866]
+    assert state.attributes[ATTR_AP_UPSTREAM_TX_RATE] == [780]
+    assert state.attributes[ATTR_AP_CLIENT_COUNT] == 2
+
+    entity_entry = er.async_get(hass).async_get("binary_sensor.lab_ap_ap_status")
+    assert entity_entry is not None
+    assert (
+        entity_entry.unique_id
+        == f"{entry.entry_id}_ap_02:00:00:00:01:01_system_status_binary_sensor"
+    )
+
+
+async def test_ap_status_binary_sensor_old_firmware_leaves_new_attributes_none(
+    hass: HomeAssistant,
+) -> None:
+    """Test old-firmware payload keeps tx_power string and None for live attrs."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_ap_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = hass.states.get("binary_sensor.main_floor_ap_status")
+    assert state is not None
+    assert state.attributes[ATTR_AP_TX_POWER] == "auto"
+    assert state.attributes[ATTR_AP_CHANNEL_6G] is None
+    assert state.attributes[ATTR_AP_TX_POWER_2G] is None
+    assert state.attributes[ATTR_AP_TX_POWER_5G] is None
+    assert state.attributes[ATTR_AP_TX_POWER_6G] is None
+    assert state.attributes[ATTR_AP_CHANNEL_WIDTH_2G] is None
+    assert state.attributes[ATTR_AP_CHANNEL_WIDTH_5G] is None
+    assert state.attributes[ATTR_AP_CHANNEL_WIDTH_6G] is None
+    assert state.attributes[ATTR_AP_FIRMWARE_VERSION] is None
+    assert state.attributes[ATTR_AP_BACKHAUL_STATE] is None
+    assert state.attributes[ATTR_AP_HEALTHY_SINCE] is None
+    assert state.attributes[ATTR_AP_HEALTHY_SINCE_TIMESTAMP] is None
+    assert state.attributes[ATTR_AP_UPSTREAM_RSSI] is None
+    assert state.attributes[ATTR_AP_UPSTREAM_RX_RATE] is None
+    assert state.attributes[ATTR_AP_UPSTREAM_TX_RATE] is None
+
+
+async def test_ap_status_binary_sensor_two_band_wired(
+    hass: HomeAssistant,
+) -> None:
+    """Test 2-band wired AP leaves 6 GHz attrs None and upstream lists empty."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:02:01": {
+                        "model": "fwap-C",
+                        "sysConfig": {
+                            "name": "Office AP",
+                            "channel": {"2g": "11", "5g": "149"},
+                            "txPower": {"2g": 14, "5g": 18},
+                        },
+                    }
+                }
+            }
+        },
+        "assets": {
+            "02:00:00:00:02:01": {
+                "version": "1.2.2",
+                "healthy": "Healthy",
+                "healthySince": 1700000200,
+                "backhaulState": "wired",
+                "upstreamRSSIs": [],
+                "upstreamRxRates": [],
+                "upstreamTxRates": [],
+                "aps": {
+                    "ath0": {
+                        "ssid": "TestNet",
+                        "band": "2g",
+                        "width": 20,
+                        "txBytes": 100,
+                        "rxBytes": 200,
+                    },
+                    "ath1": {
+                        "ssid": "TestNet",
+                        "band": "5g",
+                        "width": 80,
+                        "txBytes": 500,
+                        "rxBytes": 600,
+                    },
+                },
+            }
+        },
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = hass.states.get("binary_sensor.office_ap_ap_status")
+    assert state is not None
+    assert state.attributes[ATTR_AP_CHANNEL_2G] == "11"
+    assert state.attributes[ATTR_AP_CHANNEL_5G] == "149"
+    assert state.attributes[ATTR_AP_CHANNEL_6G] is None
+    assert state.attributes[ATTR_AP_TX_POWER_2G] == 14
+    assert state.attributes[ATTR_AP_TX_POWER_5G] == 18
+    assert state.attributes[ATTR_AP_TX_POWER_6G] is None
+    assert state.attributes[ATTR_AP_CHANNEL_WIDTH_2G] == 20
+    assert state.attributes[ATTR_AP_CHANNEL_WIDTH_5G] == 80
+    assert state.attributes[ATTR_AP_CHANNEL_WIDTH_6G] is None
+    assert state.attributes[ATTR_AP_UPSTREAM_RSSI] == []
+    assert state.attributes[ATTR_AP_UPSTREAM_RX_RATE] == []
+    assert state.attributes[ATTR_AP_UPSTREAM_TX_RATE] == []
+    assert state.attributes[ATTR_AP_CLIENT_COUNT] == 0
+
+
+async def test_ap_status_binary_sensor_absent_when_no_aps(
+    hass: HomeAssistant,
+) -> None:
+    """Test no AP status binary sensor is created when apc.assets is empty."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value={"policyRules": [], "networkConfig": {}}),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert [
+        entity_id
+        for entity_id in hass.states.async_entity_ids("binary_sensor")
+        if entity_id.endswith("_ap_status")
+    ] == []
+    assert [
+        entity_id
+        for entity_id in hass.states.async_entity_ids("binary_sensor")
+        if entity_id.endswith("_health")
+    ] == []
+
+
+async def test_ap_health_binary_sensor_states_and_reconcile(
+    hass: HomeAssistant,
+) -> None:
+    """Test AP Health binary sensor problem states, missing data, and reconcile."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Healthy AP"},
+                    },
+                    "02:00:00:00:01:02": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Degraded AP"},
+                    },
+                    "02:00:00:00:01:03": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Unknown AP"},
+                    },
+                    "02:00:00:00:01:04": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Offline Live AP"},
+                    },
+                }
+            }
+        },
+        "assets": {
+            "02:00:00:00:01:01": {"healthy": "Healthy"},
+            "02:00:00:00:01:02": {"healthy": "Degraded"},
+            "02:00:00:00:01:03": {"cpu": 10.0},
+        },
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    healthy_state = hass.states.get("binary_sensor.healthy_ap_health")
+    degraded_state = hass.states.get("binary_sensor.degraded_ap_health")
+    unknown_state = hass.states.get("binary_sensor.unknown_ap_health")
+    offline_state = hass.states.get("binary_sensor.offline_live_ap_health")
+
+    assert healthy_state is not None
+    assert healthy_state.state == STATE_OFF
+    assert healthy_state.attributes["device_class"] == "problem"
+    assert degraded_state is not None
+    assert degraded_state.state == STATE_ON
+    assert unknown_state is not None
+    assert unknown_state.state == STATE_UNKNOWN
+    assert offline_state is not None
+    assert offline_state.state == STATE_UNAVAILABLE
+
+    # D12 reconcile: keeping 02:00:00:00:01:01 keeps both status and health,
+    # while removing 02:00:00:00:01:02 removes both its status and health.
+    await entry.runtime_data.integration_manager.async_reconcile_ap_entities(
+        ("02:00:00:00:01:01",)
+    )
+    registry = er.async_get(hass)
+    assert registry.async_get("binary_sensor.healthy_ap_ap_status") is not None
+    assert registry.async_get("binary_sensor.healthy_ap_health") is not None
+    assert registry.async_get("binary_sensor.degraded_ap_ap_status") is None
+    assert registry.async_get("binary_sensor.degraded_ap_health") is None
+
+
+async def test_ap_health_binary_sensor_skips_switches_keeps_status_and_reconciles(
+    hass: HomeAssistant,
+) -> None:
+    """Test switches keep AP status, get no Health, and stale Health is pruned."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    registry = er.async_get(hass)
+    stale_switch_health = registry.async_get_or_create(
+        "binary_sensor",
+        DOMAIN,
+        f"{entry.entry_id}_ap_02:00:00:00:02:01_health_binary_sensor",
+        config_entry=entry,
+    )
+
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-F",
+                        "sysConfig": {"name": "Lab AP"},
+                    },
+                    "02:00:00:00:02:01": {
+                        "model": "fwsw-B",
+                        "sysConfig": {"name": "Core Switch"},
+                    },
+                    "02:00:00:00:03:01": {
+                        "model": "fwsw-B",
+                        "sysConfig": {"name": "Desk Switch"},
+                    },
+                    "02:00:00:00:04:01": {
+                        "sysConfig": {"name": "Modelless Live"},
+                    },
+                    "02:00:00:00:05:01": {
+                        "sysConfig": {"name": "Modelless Offline"},
+                    },
+                }
+            }
+        },
+        "assets": {
+            "02:00:00:00:01:01": {"healthy": "Healthy"},
+            "02:00:00:00:04:01": {"healthy": "Healthy"},
+        },
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    # Stale switch Health entity removed during setup reconcile.
+    assert registry.async_get(stale_switch_health.entity_id) is None
+
+    ap_uids = {
+        e.unique_id
+        for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if e.domain == "binary_sensor" and "_ap_" in e.unique_id
+    }
+    # Every asset keeps system_status.
+    for asset_id in (
+        "02:00:00:00:01:01",
+        "02:00:00:00:02:01",
+        "02:00:00:00:03:01",
+        "02:00:00:00:04:01",
+        "02:00:00:00:05:01",
+    ):
+        assert f"{entry.entry_id}_ap_{asset_id}_system_status_binary_sensor" in ap_uids
+
+    # Only AP and model-less-with-live get health.
+    assert f"{entry.entry_id}_ap_02:00:00:00:01:01_health_binary_sensor" in ap_uids
+    assert f"{entry.entry_id}_ap_02:00:00:00:04:01_health_binary_sensor" in ap_uids
+    for non_ap_id in (
+        "02:00:00:00:02:01",
+        "02:00:00:00:03:01",
+        "02:00:00:00:05:01",
+    ):
+        assert f"{entry.entry_id}_ap_{non_ap_id}_health_binary_sensor" not in ap_uids
+
+    # Removing one switch from assets removes its system_status too.
+    await entry.runtime_data.integration_manager.async_reconcile_ap_entities(
+        ("02:00:00:00:01:01", "02:00:00:00:02:01")
+    )
+    remaining_uids = {
+        e.unique_id
+        for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if e.domain == "binary_sensor" and "_ap_" in e.unique_id
+    }
+    assert (
+        f"{entry.entry_id}_ap_02:00:00:00:01:01_system_status_binary_sensor"
+        in remaining_uids
+    )
+    assert (
+        f"{entry.entry_id}_ap_02:00:00:00:01:01_health_binary_sensor" in remaining_uids
+    )
+    assert (
+        f"{entry.entry_id}_ap_02:00:00:00:02:01_system_status_binary_sensor"
+        in remaining_uids
+    )
+    assert (
+        f"{entry.entry_id}_ap_02:00:00:00:03:01_system_status_binary_sensor"
+        not in remaining_uids
+    )

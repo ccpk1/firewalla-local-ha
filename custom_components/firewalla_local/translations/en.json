@@ -327,11 +327,32 @@
           "channel_2g": {
             "name": "Channel (2.4 GHz)"
           },
+          "channel_6g": {
+            "name": "Channel (6 GHz)"
+          },
           "led": {
             "name": "LED"
           },
           "tx_power": {
             "name": "TX power"
+          },
+          "tx_power_2g": {
+            "name": "TX power (2.4 GHz)"
+          },
+          "tx_power_5g": {
+            "name": "TX power (5 GHz)"
+          },
+          "tx_power_6g": {
+            "name": "TX power (6 GHz)"
+          },
+          "channel_width_2g": {
+            "name": "Channel width (2.4 GHz)"
+          },
+          "channel_width_5g": {
+            "name": "Channel width (5 GHz)"
+          },
+          "channel_width_6g": {
+            "name": "Channel width (6 GHz)"
           },
           "country": {
             "name": "Country"
@@ -351,10 +372,45 @@
           "client_count": {
             "name": "Clients"
           },
+          "firmware_version": {
+            "name": "Firmware version"
+          },
+          "backhaul_state": {
+            "name": "Backhaul state"
+          },
+          "healthy_since": {
+            "name": "Healthy since"
+          },
+          "healthy_since_timestamp": {
+            "name": "Healthy since (epoch)"
+          },
+          "upstream_rssi": {
+            "name": "Upstream RSSI"
+          },
+          "upstream_rx_rate": {
+            "name": "Upstream RX rate"
+          },
+          "upstream_tx_rate": {
+            "name": "Upstream TX rate"
+          },
           "purpose": {
             "name": "Purpose",
             "state": {
               "purpose_ap_status": "Shows whether the Firewalla access point is available and exposes its status"
+            }
+          }
+        }
+      },
+      "ap_health": {
+        "name": "Health",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ap_health": "Shows whether the Firewalla access point reports an unhealthy condition"
             }
           }
         }
@@ -516,11 +572,23 @@
           "wifi_band": {
             "name": "WiFi band"
           },
+          "wifi_channel": {
+            "name": "WiFi channel"
+          },
           "wifi_rssi": {
             "name": "WiFi signal strength"
           },
+          "wifi_rx_rate": {
+            "name": "WiFi RX rate"
+          },
+          "wifi_snr": {
+            "name": "WiFi SNR"
+          },
           "wifi_ssid": {
             "name": "WiFi network"
+          },
+          "wifi_tx_rate": {
+            "name": "WiFi TX rate"
           },
           "host_group": {
             "name": "Host group"
@@ -986,6 +1054,160 @@
           },
           "associated_host_group": {
             "name": "Associated host group"
+          }
+        }
+      },
+      "ap_clients": {
+        "name": "Clients",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ap_clients": "Shows the number of wireless clients connected to this access point"
+            }
+          }
+        }
+      },
+      "ap_clients_band": {
+        "name": "Clients {band}",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ap_clients": "Shows the number of wireless clients connected to this access point"
+            }
+          }
+        }
+      },
+      "ap_radio_temperature": {
+        "name": "Radio temperature {band}",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ap_radio_temperature": "Shows the temperature reported by this access point radio"
+            }
+          }
+        }
+      },
+      "ap_cpu_usage": {
+        "name": "CPU usage",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ap_cpu_usage": "Shows the current CPU usage reported by this access point"
+            }
+          }
+        }
+      },
+      "ap_free_memory": {
+        "name": "Free memory",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ap_free_memory": "Shows the free memory percentage reported by this access point"
+            }
+          }
+        }
+      },
+      "ap_uptime": {
+        "name": "Uptime",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ap_uptime": "Shows when this access point last booted"
+            }
+          }
+        }
+      },
+      "ap_latency": {
+        "name": "Latency to Firewalla",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ap_latency": "Shows the measured latency from this access point to the Firewalla box"
+            }
+          }
+        }
+      },
+      "ap_uplink_speed": {
+        "name": "Uplink speed",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ap_uplink_speed": "Shows the negotiated uplink port speed for this access point"
+            }
+          }
+        }
+      },
+      "ssid_clients": {
+        "name": "{ssid_name} clients",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ssid_clients": "Shows the number of wireless clients connected to this SSID across all access points"
+            }
+          }
+        }
+      },
+      "ssid_tx_bytes": {
+        "name": "{ssid_name} transmitted",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ssid_traffic": "Shows cumulative traffic reported by access-point wireless interfaces for this SSID"
+            }
+          }
+        }
+      },
+      "ssid_rx_bytes": {
+        "name": "{ssid_name} received",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_ssid_traffic": "Shows cumulative traffic reported by access-point wireless interfaces for this SSID"
+            }
           }
         }
       }

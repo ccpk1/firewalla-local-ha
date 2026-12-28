@@ -349,14 +349,23 @@ class FirewallaAccessPointStatus:
     model: str | None = None
     channel_5g: str | None = None
     channel_2g: str | None = None
+    channel_6g: str | None = None
     led: str | None = None
     tx_power: str | None = None
+    tx_power_by_band: dict[str, int] = field(default_factory=dict)
+    channel_width_by_band: dict[str, int] = field(default_factory=dict)
     country: str | None = None
     mesh_mode: str | None = None
     timezone: str | None = None
     pause_wifi: bool | None = None
     disable_acl: bool | None = None
     client_count: int | None = None
+    firmware_version: str | None = None
+    backhaul_state: str | None = None
+    healthy_since: float | None = None
+    upstream_rssi: tuple[int | float, ...] | None = None
+    upstream_rx_rate: tuple[int | float, ...] | None = None
+    upstream_tx_rate: tuple[int | float, ...] | None = None
 
 
 @dataclass(slots=True)

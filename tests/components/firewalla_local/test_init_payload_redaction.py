@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+
 from custom_components.firewalla_local.helpers.init_payload_redaction import (
     redact_runtime_init_payload,
+    redact_scalar,
 )
 
 
@@ -26,8 +29,8 @@ def test_redact_top_level_sensitive_fields() -> None:
 
     assert redacted["jwt"] == "**REDACTED**"
     assert redacted["ddnsToken"] == "**REDACTED**"
-    assert redacted["btMac"] == "**REDACTED**"
-    assert redacted["cpuid"] == "**REDACTED**"
+    assert redacted["btMac"] == "**REDACTED_MAC_1**"
+    assert redacted["cpuid"] == "**REDACTED_MAC_2**"
     assert redacted["publicIp"] == "**REDACTED**"
     assert redacted["ddns"] == "**REDACTED**"
     assert redacted["localDomainSuffix"] == "**REDACTED**"
@@ -59,7 +62,7 @@ def test_redact_host_sensitive_fields() -> None:
     redacted = redact_runtime_init_payload(payload)
     host = redacted["hosts"][0]
 
-    assert host["mac"] == "**REDACTED**"
+    assert host["mac"] == "**REDACTED_MAC_1**"
     assert host["ip"] == "**REDACTED**"
     assert host["name"] == "**REDACTED**"
     assert host["bname"] == "**REDACTED**"
@@ -171,15 +174,17 @@ def test_redact_patterns_in_scalars_and_keys() -> None:
 
     redacted = redact_runtime_init_payload(payload)
 
-    # MAC keys redacted (duplicate redacted keys collapse in a dict).
+    # MAC keys keep distinct numbered tokens (no longer collapse in a dict).
     devices = redacted["appConfs"]["youtube"]["devices"]
-    assert list(devices.keys()) == ["**REDACTED**"]
-    # IP keys redacted (duplicate redacted keys collapse in a dict).
+    assert list(devices.keys()) == ["**REDACTED_MAC_1**", "**REDACTED_MAC_2**"]
+    assert devices["**REDACTED_MAC_1**"] == {"totalMins": 33}
+    assert devices["**REDACTED_MAC_2**"] == {"totalMins": 2}
+    # IP keys keep distinct numbered tokens (no longer collapse in a dict).
     mapping = redacted["countryMapping"]
-    assert list(mapping.keys()) == ["**REDACTED**"]
-    # Email redacted in values.
-    assert redacted["eMembers"][0]["name"] == "**REDACTED**"
-    assert redacted["note"] == "contact **REDACTED** for details"
+    assert list(mapping.keys()) == ["**REDACTED_IP_1**", "**REDACTED_IP_2**"]
+    # Email redacted in values with numbered tokens.
+    assert redacted["eMembers"][0]["name"] == "**REDACTED_EMAIL_1**"
+    assert redacted["note"] == "contact **REDACTED_EMAIL_2** for details"
 
 
 def test_redact_preserves_non_sensitive_structure() -> None:
@@ -259,20 +264,21 @@ def test_redact_alarm_records_preserving_diagnostic_identity() -> None:
     assert redacted_alarm["aid"] == "alarm-123"
     assert redacted_alarm["type"] == "ALARM_VIDEO"
     assert redacted_alarm["state"] == "active"
-    for key in (
-        "device",
-        "message",
-        "p.device.name",
-        "p.device.mac",
-        "p.device.ip",
-        "p.device.real.ip",
-        "p.device.guid",
-        "p.dest.domain",
-        "p.dest.ip",
-        "p.dest.latitude",
-        "p.dest.longitude",
-    ):
-        assert redacted_alarm[key] == "**REDACTED**"
+    expected_by_key = {
+        "device": "**REDACTED**",
+        "message": "**REDACTED**",
+        "p.device.name": "**REDACTED**",
+        "p.device.mac": "**REDACTED_MAC_1**",
+        "p.device.ip": "**REDACTED**",
+        "p.device.real.ip": "**REDACTED**",
+        "p.device.guid": "**REDACTED**",
+        "p.dest.domain": "**REDACTED**",
+        "p.dest.ip": "**REDACTED**",
+        "p.dest.latitude": "**REDACTED**",
+        "p.dest.longitude": "**REDACTED**",
+    }
+    for key, expected in expected_by_key.items():
+        assert redacted_alarm[key] == expected
 
 
 def test_redact_internal_domain_suffix() -> None:
@@ -295,8 +301,248 @@ def test_redact_internal_domain_suffix() -> None:
     redacted = redact_runtime_init_payload(payload)
 
     assert redacted["networkConfig"]["dhcp"]["bond0"]["searchDomain"] == [
-        "**REDACTED**"
+        "**REDACTED_DOMAIN_1**"
     ]
-    assert redacted["policyRules"][0]["appHosts"] == ["**REDACTED**"]
-    assert redacted["policyRules"][0]["domain"] == "**REDACTED**"
-    assert list(redacted["countryMapping"].keys()) == ["**REDACTED**"]
+    assert redacted["policyRules"][0]["appHosts"] == ["**REDACTED_DOMAIN_2**"]
+    assert redacted["policyRules"][0]["domain"] == "**REDACTED_DOMAIN_3**"
+    assert list(redacted["countryMapping"].keys()) == ["**REDACTED_DOMAIN_4**"]
+
+
+def test_redact_stainfo_and_ap_live_sensitive_fields() -> None:
+    """Test staInfo MACs, bssid, and ssid are redacted while radio metrics stay."""
+    payload = {
+        "assets": {
+            "02:00:00:00:01:01": {
+                "mac": "02:00:00:00:01:01",
+                "cpu": 30.04,
+                "freeMem": 0.4248,
+                "aps": {
+                    "ath0": {
+                        "ssid": "HouseholdWifi",
+                        "bssid": "02-00-00-00-01-02",
+                        "band": "5g",
+                        "channel": 36,
+                        "txBytes": 1200,
+                        "rxBytes": 2400,
+                    }
+                },
+            }
+        },
+        "hosts": [
+            {
+                "mac": "02:00:00:00:AA:01",
+                "name": "Phone",
+                "staInfo": {
+                    "mac": "02-00-00-00-AA-01",
+                    "apMac": "02-00-00-00-01-01",
+                    "staMac": "02-00-00-00-AA-01",
+                    "assetUID": "02:00:00:00:01:01",
+                    "bssid": "02:00:00:00:01:02",
+                    "ssid": "HouseholdWifi",
+                    "band": "6g",
+                    "channel": 5,
+                    "rssi": -53,
+                    "snr": 40,
+                    "txRate": 1440,
+                    "rxRate": 1200,
+                },
+            }
+        ],
+    }
+
+    redacted = redact_runtime_init_payload(payload)
+
+    assert list(redacted["assets"].keys()) == ["**REDACTED_MAC_1**"]
+    ap_live = redacted["assets"]["**REDACTED_MAC_1**"]
+    assert ap_live["mac"] == "**REDACTED_MAC_1**"
+    assert ap_live["cpu"] == 30.04
+    assert ap_live["freeMem"] == 0.4248
+    ath0 = ap_live["aps"]["ath0"]
+    assert ath0["ssid"] == "**REDACTED**"
+    assert ath0["bssid"] == "**REDACTED_MAC_2**"
+    assert ath0["band"] == "5g"
+    assert ath0["channel"] == 36
+    assert ath0["txBytes"] == 1200
+    assert ath0["rxBytes"] == 2400
+
+    host = redacted["hosts"][0]
+    assert host["mac"] == "**REDACTED_MAC_3**"
+    assert host["name"] == "**REDACTED**"
+    sta = host["staInfo"]
+    assert sta["mac"] == "**REDACTED_MAC_3**"
+    assert sta["apMac"] == "**REDACTED_MAC_1**"
+    assert sta["staMac"] == "**REDACTED_MAC_3**"
+    assert sta["assetUID"] == "**REDACTED_MAC_1**"
+    assert sta["bssid"] == "**REDACTED_MAC_2**"
+    assert sta["ssid"] == "**REDACTED**"
+    assert sta["band"] == "6g"
+    assert sta["channel"] == 5
+    assert sta["rssi"] == -53
+    assert sta["snr"] == 40
+    assert sta["txRate"] == 1440
+    assert sta["rxRate"] == 1200
+
+
+def test_redact_three_mac_assets_keeps_distinct_keys_and_ties_mac_forms() -> None:
+    """Test 3 MAC-keyed assets keep 3 keys, tie across forms, and leak no originals."""
+    payload = {
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-F",
+                        "sysConfig": {"name": "Lab AP"},
+                    },
+                    "02:00:00:00:02:01": {
+                        "model": "fwsw-B",
+                        "sysConfig": {"name": "Core Switch"},
+                    },
+                    "02:00:00:00:03:01": {
+                        "model": "fwsw-B",
+                        "sysConfig": {"name": "Desk Switch"},
+                    },
+                }
+            }
+        },
+        "assets": {
+            "02:00:00:00:01:01": {
+                "mac": "02-00-00-00-01-01",
+                "cpu": 15.0,
+            }
+        },
+        "hosts": [
+            {
+                "mac": "02:00:00:00:aa:01",
+                "ip": "192.0.2.44",
+                "name": "Synthetic Client",
+                "staInfo": {
+                    "assetUID": "02-00-00-00-01-01",
+                    "mac": "02:00:00:00:AA:01",
+                    "apMac": "02:00:00:00:01:01",
+                },
+            }
+        ],
+        "contact": "operator@example.com",
+        "tokenNote": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl",
+        "alertIp": "203.0.113.88",
+    }
+
+    redacted = redact_runtime_init_payload(payload)
+
+    apc_assets = redacted["networkConfig"]["apc"]["assets"]
+    assert list(apc_assets.keys()) == [
+        "**REDACTED_MAC_1**",
+        "**REDACTED_MAC_2**",
+        "**REDACTED_MAC_3**",
+    ]
+    assert apc_assets["**REDACTED_MAC_1**"]["model"] == "fwap-F"
+    assert apc_assets["**REDACTED_MAC_2**"]["model"] == "fwsw-B"
+    assert apc_assets["**REDACTED_MAC_3**"]["model"] == "fwsw-B"
+
+    # Live asset key, its mac field, staInfo.assetUID, and staInfo.apMac share MAC_1
+    # regardless of case or '-' vs ':' separator.
+    assert list(redacted["assets"].keys()) == ["**REDACTED_MAC_1**"]
+    assert redacted["assets"]["**REDACTED_MAC_1**"]["mac"] == "**REDACTED_MAC_1**"
+    host = redacted["hosts"][0]
+    assert host["mac"] == "**REDACTED_MAC_4**"
+    assert host["staInfo"]["mac"] == "**REDACTED_MAC_4**"
+    assert host["staInfo"]["assetUID"] == "**REDACTED_MAC_1**"
+    assert host["staInfo"]["apMac"] == "**REDACTED_MAC_1**"
+
+    assert redacted["contact"] == "**REDACTED_EMAIL_1**"
+    assert redacted["tokenNote"] == "**REDACTED_JWT_1**"
+    assert redacted["alertIp"] == "**REDACTED_IP_1**"
+
+    serialized = json.dumps(redacted)
+    for original in (
+        "02:00:00:00:01:01",
+        "02-00-00-00-01-01",
+        "02:00:00:00:02:01",
+        "02:00:00:00:03:01",
+        "02:00:00:00:aa:01",
+        "02:00:00:00:AA:01",
+        "192.0.2.44",
+        "203.0.113.88",
+        "operator@example.com",
+        "eyJhbGciOiJIUzI1NiJ9",
+    ):
+        assert original not in serialized
+
+
+def test_redact_token_map_is_isolated_per_call() -> None:
+    """Test two separate redaction calls do not share token state."""
+    first = redact_runtime_init_payload({"note": "02:00:00:00:01:01"})
+    second = redact_runtime_init_payload({"note": "02:00:00:00:02:01"})
+
+    assert first["note"] == "**REDACTED_MAC_1**"
+    assert second["note"] == "**REDACTED_MAC_1**"
+
+
+def test_redact_scalar_returns_plain_placeholder_across_calls() -> None:
+    """Test public redact_scalar uses plain **REDACTED** rather than numbered tokens."""
+    assert redact_scalar("02:00:00:00:01:01") == "**REDACTED**"
+    assert redact_scalar("02:00:00:00:02:01") == "**REDACTED**"
+    assert redact_scalar("192.0.2.10") == "**REDACTED**"
+    assert redact_scalar("203.0.113.20") == "**REDACTED**"
+
+
+def test_redact_runtime_init_payload_boundary_macs() -> None:
+    """Test MAC redaction with prefix/suffix delimiters on the numbered path."""
+    mac = "02:00:00:00:01:01"
+    dash_mac = "02-00-00-00-01-01"
+    payload = {
+        "bare": mac,
+        "macPrefix": f"mac:{mac}",
+        "ifacePrefix": f"br0:{mac}",
+        "hexPrefix": f"e:{mac}",
+        "digitPrefix": f"1:{mac}",
+        "dashPrefix": f"x1-{mac}",
+        "dashMacPrefix": f"x1-{dash_mac}",
+        "colonSuffix": f"{mac}:1",
+        "dashSuffix": f"{mac}-a",
+        "extraGroups": f"{mac}:22:33:44",
+        "underscorePrefix": f"ap_{mac}",
+    }
+
+    redacted = redact_runtime_init_payload(payload)
+
+    token = "**REDACTED_MAC_1**"
+    assert redacted["bare"] == token
+    assert redacted["macPrefix"] == f"mac:{token}"
+    assert redacted["ifacePrefix"] == f"br0:{token}"
+    assert redacted["hexPrefix"] == f"e:{token}"
+    assert redacted["digitPrefix"] == f"1:{token}"
+    assert redacted["dashPrefix"] == f"x1-{token}"
+    assert redacted["dashMacPrefix"] == f"x1-{token}"
+    assert redacted["colonSuffix"] == f"{token}:1"
+    assert redacted["dashSuffix"] == f"{token}-a"
+    assert redacted["extraGroups"] == f"{token}:22:33:44"
+    assert redacted["underscorePrefix"] == f"ap_{token}"
+
+    serialized = json.dumps(redacted)
+    assert mac not in serialized
+    assert dash_mac not in serialized
+
+
+def test_redact_scalar_boundary_macs() -> None:
+    """Test MAC redaction with prefix/suffix delimiters on public redact_scalar."""
+    mac = "02:00:00:00:01:01"
+    dash_mac = "02-00-00-00-01-01"
+    cases = [
+        (f"mac:{mac}", "mac:**REDACTED**"),
+        (f"br0:{mac}", "br0:**REDACTED**"),
+        (f"e:{mac}", "e:**REDACTED**"),
+        (f"1:{mac}", "1:**REDACTED**"),
+        (f"x1-{mac}", "x1-**REDACTED**"),
+        (f"x1-{dash_mac}", "x1-**REDACTED**"),
+        (f"{mac}:1", "**REDACTED**:1"),
+        (f"{mac}-a", "**REDACTED**-a"),
+        (f"{mac}:22:33:44", "**REDACTED**:22:33:44"),
+        (f"ap_{mac}", "ap_**REDACTED**"),
+    ]
+
+    for raw, expected in cases:
+        result = redact_scalar(raw)
+        assert result == expected
+        assert mac not in result
+        assert dash_mac not in result
