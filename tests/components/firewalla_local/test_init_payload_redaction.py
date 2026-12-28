@@ -546,3 +546,31 @@ def test_redact_scalar_boundary_macs() -> None:
         assert result == expected
         assert mac not in result
         assert dash_mac not in result
+
+
+def test_redact_runtime_init_payload_redacts_switch_topology_and_errors() -> None:
+    """Topology nodes use host rules and free-text errors are fully redacted."""
+    payload = {
+        "switchTopology": {
+            "info": {
+                "tree": [
+                    {
+                        "type": "box",
+                        "name": "Living Room Box",
+                        "ip": "192.168.1.1",
+                        "mac": "02:00:00:00:00:01",
+                        "children": [],
+                    }
+                ]
+            },
+            "errors": ["failed to reach Living Room Box at 192.168.1.1", 5],
+        }
+    }
+
+    redacted = redact_runtime_init_payload(payload)
+
+    serialized = json.dumps(redacted)
+    assert "Living Room Box" not in serialized
+    assert "192.168.1.1" not in serialized
+    assert "failed to reach" not in serialized
+    assert redacted["switchTopology"]["errors"] == ["**REDACTED**", 5]

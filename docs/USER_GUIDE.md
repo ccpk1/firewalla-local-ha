@@ -52,8 +52,9 @@ Firewalla Local can expose these main surface areas:
 - Firewalla appliance monitoring on the main router device
 - a diagnostic `Sync runtime` button on the main router device
 - per-network status binary sensors for every LAN, VLAN, VPN, and WAN
-- per-SSID status binary sensors, toggle switches, and disabled-by-default client/traffic
-  sensors for every wireless network when Firewalla AP7 access points are present
+- per-SSID status binary sensors, toggle switches, a disabled-by-default client
+  sensor, and per-band traffic sensors for every wireless network when Firewalla
+  AP7 access points are present
 - per-AP system-status, health, client, radio, and diagnostic entities on a dedicated
   device per access point when Firewalla AP7 access points are present
 - watched-device binary sensors for selected endpoints
@@ -795,18 +796,24 @@ The per-SSID attributes include:
 - VLAN ID and interface when applicable
 - paused state
 
-Each SSID also provides three disabled-by-default sensors on the main Firewalla
-device:
+Each SSID also provides a disabled-by-default client sensor and per-band
+traffic sensors on the main Firewalla device:
 
 - **`<SSID> clients`** — connected client count across all APs (from `staInfo`)
-- **`<SSID> transmitted`** — summed `txBytes` across matching AP wireless
-  interfaces (`bytes`, `total_increasing`)
-- **`<SSID> received`** — summed `rxBytes` across matching AP wireless
-  interfaces (`bytes`, `total_increasing`)
+  (disabled by default)
+- **`<SSID> transmitted <band>`** — summed `txBytes` across matching AP
+  wireless interfaces on that band (`bytes`, `total_increasing`)
+- **`<SSID> received <band>`** — summed `rxBytes` across matching AP wireless
+  interfaces on that band (`bytes`, `total_increasing`)
 
-> Note: `<SSID> transmitted` and `<SSID> received` report the AP wireless
-> interface counters directly (`txBytes` / `rxBytes` from the AP's side) rather
-> than mapping them to client upload/download. AP reboots reset these counters,
+Traffic sensors are created for 2.4 GHz, 5 GHz, and 6 GHz and enabled at setup
+for bands where the SSID has a live AP interface; other bands are disabled.
+Keeping each band separate means a radio restart only resets that band's
+counter.
+
+> Note: the transmitted and received sensors report the AP wireless interface
+> counters directly (`txBytes` / `rxBytes` from the AP's side) rather than
+> mapping them to client upload/download. AP reboots reset these counters,
 > which Home Assistant handles via `total_increasing`.
 
 Use these entities for a live, per-wireless-network status and control view on

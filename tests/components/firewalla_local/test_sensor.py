@@ -1705,29 +1705,68 @@ async def test_ssid_sensors_disabled_by_default_summed_and_reconciled(
         for e in registry.entities.values()
         if e.unique_id == f"{entry.entry_id}_ssid_ssid-uuid-1_clients_sensor"
     )
-    tx_entry = next(
+    tx_2g_entry = next(
         e
         for e in registry.entities.values()
-        if e.unique_id == f"{entry.entry_id}_ssid_ssid-uuid-1_tx_bytes_sensor"
+        if e.unique_id == f"{entry.entry_id}_ssid_ssid-uuid-1_2g_tx_bytes_sensor"
     )
-    rx_entry = next(
+    rx_2g_entry = next(
         e
         for e in registry.entities.values()
-        if e.unique_id == f"{entry.entry_id}_ssid_ssid-uuid-1_rx_bytes_sensor"
+        if e.unique_id == f"{entry.entry_id}_ssid_ssid-uuid-1_2g_rx_bytes_sensor"
+    )
+    tx_6g_entry = next(
+        e
+        for e in registry.entities.values()
+        if e.unique_id == f"{entry.entry_id}_ssid_ssid-uuid-1_6g_tx_bytes_sensor"
+    )
+    rx_6g_entry = next(
+        e
+        for e in registry.entities.values()
+        if e.unique_id == f"{entry.entry_id}_ssid_ssid-uuid-1_6g_rx_bytes_sensor"
+    )
+    tx_5g_entry = next(
+        e
+        for e in registry.entities.values()
+        if e.unique_id == f"{entry.entry_id}_ssid_ssid-uuid-1_5g_tx_bytes_sensor"
     )
     guest_clients_entry = next(
         e
         for e in registry.entities.values()
         if e.unique_id == f"{entry.entry_id}_ssid_ssid-uuid-2_clients_sensor"
     )
+    guest_tx_2g_entry = next(
+        e
+        for e in registry.entities.values()
+        if e.unique_id == f"{entry.entry_id}_ssid_ssid-uuid-2_2g_tx_bytes_sensor"
+    )
+    guest_tx_5g_entry = next(
+        e
+        for e in registry.entities.values()
+        if e.unique_id == f"{entry.entry_id}_ssid_ssid-uuid-2_5g_tx_bytes_sensor"
+    )
 
-    for ssid_entry in (clients_entry, tx_entry, rx_entry, guest_clients_entry):
+    for ssid_entry in (clients_entry, guest_clients_entry):
         assert ssid_entry.disabled_by == RegistryEntryDisabler.INTEGRATION
         assert ssid_entry.entity_category is None
         assert ssid_entry.device_id == system_entry.device_id
 
-    # Enable TestNet SSID sensors and reload to verify summed values and metadata.
-    for ssid_entry in (clients_entry, tx_entry, rx_entry):
+    # Per-band traffic sensors are enabled only on bands with a live interface.
+    for enabled_entry in (
+        tx_2g_entry,
+        rx_2g_entry,
+        tx_6g_entry,
+        rx_6g_entry,
+        guest_tx_2g_entry,
+    ):
+        assert enabled_entry.disabled_by is None
+        assert enabled_entry.entity_category is None
+        assert enabled_entry.device_id == system_entry.device_id
+    for disabled_entry in (tx_5g_entry, guest_tx_5g_entry):
+        assert disabled_entry.disabled_by == RegistryEntryDisabler.INTEGRATION
+
+    # Enable the SSID client sensors and reload to verify values and metadata.
+    for ssid_entry in (clients_entry, guest_clients_entry):
         registry.async_update_entity(ssid_entry.entity_id, disabled_by=None)
 
     with (
@@ -1744,45 +1783,54 @@ async def test_ssid_sensors_disabled_by_default_summed_and_reconciled(
         await hass.async_block_till_done()
 
     clients_state = hass.states.get(clients_entry.entity_id)
-    tx_state = hass.states.get(tx_entry.entity_id)
-    rx_state = hass.states.get(rx_entry.entity_id)
     assert clients_state is not None
     assert clients_state.name == "Firewalla TestNet clients"
     assert clients_state.state == "2"
     assert clients_state.attributes["state_class"] == "measurement"
 
-    assert tx_state is not None
-    assert tx_state.name == "Firewalla TestNet transmitted"
-    assert tx_state.state == "6500"
-    assert tx_state.attributes["device_class"] == "data_size"
-    assert tx_state.attributes["unit_of_measurement"] == UnitOfInformation.BYTES
-    assert tx_state.attributes["state_class"] == "total_increasing"
+    for band_entry, expected_name, expected_state in (
+        (tx_2g_entry, "Firewalla TestNet transmitted 2.4 GHz", "1500"),
+        (rx_2g_entry, "Firewalla TestNet received 2.4 GHz", "1200"),
+        (tx_6g_entry, "Firewalla TestNet transmitted 6 GHz", "5000"),
+        (rx_6g_entry, "Firewalla TestNet received 6 GHz", "7000"),
+    ):
+        state = hass.states.get(band_entry.entity_id)
+        assert state is not None
+        assert state.name == expected_name
+        assert state.state == expected_state
+        assert state.attributes["device_class"] == "data_size"
+        assert state.attributes["unit_of_measurement"] == UnitOfInformation.BYTES
+        assert state.attributes["state_class"] == "total_increasing"
 
-    assert rx_state is not None
-    assert rx_state.name == "Firewalla TestNet received"
-    assert rx_state.state == "8200"
-    assert rx_state.attributes["device_class"] == "data_size"
-    assert rx_state.attributes["unit_of_measurement"] == UnitOfInformation.BYTES
-    assert rx_state.attributes["state_class"] == "total_increasing"
-
-    # D12 reconcile: keep ssid-uuid-1, remove ssid-uuid-2.
+    # D12 reconcile: keep ssid-uuid-1, remove ssid-uuid-2, and retire the old
+    # aggregate SSID traffic sensor unique IDs.
+    retired = registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{entry.entry_id}_ssid_ssid-uuid-1_tx_bytes_sensor",
+        config_entry=entry,
+    )
     await entry.runtime_data.integration_manager.async_reconcile_ssid_entities(
         ("ssid-uuid-1",)
     )
+    assert registry.async_get(retired.entity_id) is None
     assert registry.async_get(clients_entry.entity_id) is not None
-    assert registry.async_get(tx_entry.entity_id) is not None
-    assert registry.async_get(rx_entry.entity_id) is not None
+    assert registry.async_get(tx_2g_entry.entity_id) is not None
+    assert registry.async_get(rx_2g_entry.entity_id) is not None
+    assert registry.async_get(tx_6g_entry.entity_id) is not None
+    assert registry.async_get(rx_6g_entry.entity_id) is not None
     assert registry.async_get("binary_sensor.firewalla_ssid_testnet_status") is not None
     assert registry.async_get("switch.firewalla_ssid_testnet") is not None
     assert registry.async_get(guest_clients_entry.entity_id) is None
+    assert registry.async_get(guest_tx_2g_entry.entity_id) is None
     assert registry.async_get("binary_sensor.firewalla_ssid_testguest_status") is None
     assert registry.async_get("switch.firewalla_ssid_testguest") is None
 
     # Reconciling empty tuple removes all SSID entities.
     await entry.runtime_data.integration_manager.async_reconcile_ssid_entities(())
     assert registry.async_get(clients_entry.entity_id) is None
-    assert registry.async_get(tx_entry.entity_id) is None
-    assert registry.async_get(rx_entry.entity_id) is None
+    assert registry.async_get(tx_2g_entry.entity_id) is None
+    assert registry.async_get(rx_2g_entry.entity_id) is None
 
 
 async def test_ap_sensors_skip_switches_and_reconcile_stale_switch_entities(

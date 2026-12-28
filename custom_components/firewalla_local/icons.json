@@ -57,10 +57,10 @@
       "ssid_clients": {
         "default": "mdi:account-multiple"
       },
-      "ssid_tx_bytes": {
+      "ssid_band_tx_bytes": {
         "default": "mdi:swap-vertical"
       },
-      "ssid_rx_bytes": {
+      "ssid_band_rx_bytes": {
         "default": "mdi:swap-vertical"
       }
     },

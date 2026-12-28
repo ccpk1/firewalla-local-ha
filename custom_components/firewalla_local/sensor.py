@@ -76,9 +76,9 @@ from .const import (
     TRANS_KEY_ENTITY_SENSOR_AP_RADIO_TEMPERATURE,
     TRANS_KEY_ENTITY_SENSOR_AP_UPLINK_SPEED,
     TRANS_KEY_ENTITY_SENSOR_AP_UPTIME,
+    TRANS_KEY_ENTITY_SENSOR_SSID_BAND_RX_BYTES,
+    TRANS_KEY_ENTITY_SENSOR_SSID_BAND_TX_BYTES,
     TRANS_KEY_ENTITY_SENSOR_SSID_CLIENTS,
-    TRANS_KEY_ENTITY_SENSOR_SSID_RX_BYTES,
-    TRANS_KEY_ENTITY_SENSOR_SSID_TX_BYTES,
     TRANS_KEY_ENTITY_SENSOR_WAN_INTERNET_QUALITY_LATENCY,
     TRANS_KEY_ENTITY_SENSOR_WAN_INTERNET_QUALITY_PACKET_LOSS,
     TRANS_KEY_ENTITY_SENSOR_WAN_SPEED_TEST_DOWNLOAD,
@@ -123,6 +123,7 @@ _BAND_DISPLAY_LABELS: Final = {
     "5g": "5 GHz",
     "6g": "6 GHz",
 }
+_SSID_TRAFFIC_BANDS: Final = ("2g", "5g", "6g")
 
 
 def _format_band_label(band: str) -> str:
@@ -178,14 +179,21 @@ async def async_setup_entry(
 
     ssid_entities: list[SensorEntity] = []
     if get_enabled_ssid_entities(entry.options):
-        for profile in entry.runtime_data.wireless_manager.get_ssid_profiles():
-            ssid_entities.extend(
-                (
-                    FirewallaSsidClientsSensor(entry, profile.profile_uuid),
-                    FirewallaSsidTransmittedSensor(entry, profile.profile_uuid),
-                    FirewallaSsidReceivedSensor(entry, profile.profile_uuid),
-                )
+        for profile in wireless_manager.get_ssid_profiles():
+            ssid_entities.append(
+                FirewallaSsidClientsSensor(entry, profile.profile_uuid)
             )
+            for band in _SSID_TRAFFIC_BANDS:
+                ssid_entities.extend(
+                    (
+                        FirewallaSsidBandTransmittedSensor(
+                            entry, profile.profile_uuid, band
+                        ),
+                        FirewallaSsidBandReceivedSensor(
+                            entry, profile.profile_uuid, band
+                        ),
+                    )
+                )
 
     async_add_entities(
         [
@@ -1046,53 +1054,93 @@ class FirewallaSsidClientsSensor(_FirewallaSsidSensor):
         return self.wireless_manager.get_ssid_client_count(profile.ssid)
 
 
-class FirewallaSsidTransmittedSensor(_FirewallaSsidSensor):
-    """Expose AP-side transmitted bytes for one SSID across all AP interfaces."""
+class _FirewallaSsidBandTrafficSensor(_FirewallaSsidSensor):
+    """Shared base for per-SSID, per-band AP traffic sensors."""
 
     _attr_device_class = SensorDeviceClass.DATA_SIZE
     _attr_native_unit_of_measurement = UnitOfInformation.BYTES
     _attr_state_class = SensorStateClass.TOTAL_INCREASING
 
-    def __init__(self, entry: FirewallaConfigEntry, profile_uuid: str) -> None:
-        """Initialize one SSID transmitted-bytes sensor."""
+    def __init__(
+        self,
+        entry: FirewallaConfigEntry,
+        profile_uuid: str,
+        band: str,
+        *,
+        direction_metric: str,
+        translation_key: str,
+    ) -> None:
+        """Initialize one per-band SSID traffic sensor."""
+        self._band = band
         super().__init__(
             entry,
             profile_uuid,
-            metric="tx_bytes",
-            translation_key=TRANS_KEY_ENTITY_SENSOR_SSID_TX_BYTES,
+            metric=f"{band}_{direction_metric}",
+            translation_key=translation_key,
             purpose_key=TRANS_KEY_PURPOSE_SSID_TRAFFIC,
+        )
+        profile = self._profile
+        self._attr_entity_registry_enabled_default = (
+            profile is not None
+            and profile.ssid is not None
+            and self.wireless_manager.has_ssid_band_interface(profile.ssid, band)
+        )
+
+    def _update_translation_placeholders(self) -> None:
+        """Refresh name placeholders from the latest SSID profile view and band."""
+        profile = self._profile
+        self._attr_translation_placeholders = {
+            TRANS_PLACEHOLDER_SSID_NAME: (
+                profile.display_name if profile is not None else self._profile_uuid
+            ),
+            TRANS_PLACEHOLDER_BAND: _format_band_label(self._band),
+        }
+        self.__dict__.pop("name", None)
+
+
+class FirewallaSsidBandTransmittedSensor(_FirewallaSsidBandTrafficSensor):
+    """Expose AP-side transmitted bytes for one SSID and band across AP interfaces."""
+
+    def __init__(
+        self, entry: FirewallaConfigEntry, profile_uuid: str, band: str
+    ) -> None:
+        """Initialize one SSID per-band transmitted-bytes sensor."""
+        super().__init__(
+            entry,
+            profile_uuid,
+            band,
+            direction_metric="tx_bytes",
+            translation_key=TRANS_KEY_ENTITY_SENSOR_SSID_BAND_TX_BYTES,
         )
 
     @property
     def native_value(self) -> int | None:
-        """Return summed AP txBytes for this SSID, or None when unavailable."""
+        """Return summed AP txBytes for this SSID and band, or None when unavailable."""
         profile = self._profile
         if profile is None or profile.ssid is None:
             return None
-        return self.wireless_manager.get_ssid_tx_bytes(profile.ssid)
+        return self.wireless_manager.get_ssid_band_tx_bytes(profile.ssid, self._band)
 
 
-class FirewallaSsidReceivedSensor(_FirewallaSsidSensor):
-    """Expose AP-side received bytes for one SSID across all AP interfaces."""
+class FirewallaSsidBandReceivedSensor(_FirewallaSsidBandTrafficSensor):
+    """Expose AP-side received bytes for one SSID and band across AP interfaces."""
 
-    _attr_device_class = SensorDeviceClass.DATA_SIZE
-    _attr_native_unit_of_measurement = UnitOfInformation.BYTES
-    _attr_state_class = SensorStateClass.TOTAL_INCREASING
-
-    def __init__(self, entry: FirewallaConfigEntry, profile_uuid: str) -> None:
-        """Initialize one SSID received-bytes sensor."""
+    def __init__(
+        self, entry: FirewallaConfigEntry, profile_uuid: str, band: str
+    ) -> None:
+        """Initialize one SSID per-band received-bytes sensor."""
         super().__init__(
             entry,
             profile_uuid,
-            metric="rx_bytes",
-            translation_key=TRANS_KEY_ENTITY_SENSOR_SSID_RX_BYTES,
-            purpose_key=TRANS_KEY_PURPOSE_SSID_TRAFFIC,
+            band,
+            direction_metric="rx_bytes",
+            translation_key=TRANS_KEY_ENTITY_SENSOR_SSID_BAND_RX_BYTES,
         )
 
     @property
     def native_value(self) -> int | None:
-        """Return summed AP rxBytes for this SSID, or None when unavailable."""
+        """Return summed AP rxBytes for this SSID and band, or None when unavailable."""
         profile = self._profile
         if profile is None or profile.ssid is None:
             return None
-        return self.wireless_manager.get_ssid_rx_bytes(profile.ssid)
+        return self.wireless_manager.get_ssid_band_rx_bytes(profile.ssid, self._band)

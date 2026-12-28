@@ -106,6 +106,17 @@ _WIRELESS_WRITE_LAN_ONLY_KEY: Final = "LAN_ONLY"
 _WIRELESS_WRITE_LAN_ONLY_VALUE: Final = 1
 _PAIRING_DAP_OPS_KEY: Final = "dapOps"
 _PAIRING_FWAPC_OPS_KEY: Final = "fwapcOps"
+_FWAPC_OP_STATION_CONTROLS: Final = ("stationControls", "/config/stations")
+_FWAPC_OP_SWITCH_TOPOLOGY: Final = ("switchTopology", "/status/wired_station")
+_FWAPC_OP_SWITCH_INFO: Final = ("switchInfo", "/status/switch")
+_FWAPC_OP_COUNTRY: Final = ("fwapcCountry", "/config/country")
+_RUNTIME_FWAPC_OPS: Final = (_FWAPC_OP_SWITCH_TOPOLOGY,)
+_PAIRING_FWAPC_OPS: Final = (
+    _FWAPC_OP_STATION_CONTROLS,
+    _FWAPC_OP_SWITCH_TOPOLOGY,
+    _FWAPC_OP_SWITCH_INFO,
+    _FWAPC_OP_COUNTRY,
+)
 _PAIRING_EMBEDDED_OPS_KEY: Final = "embeddedOps"
 _PAIRING_HTTP_METHOD_KEY: Final = "method"
 _PAIRING_HTTP_PATH_KEY: Final = "path"
@@ -399,6 +410,21 @@ def _merge_network_interface_payloads(
     return merged
 
 
+def _build_fwapc_ops(
+    ops: tuple[tuple[str, str], ...],
+) -> list[dict[str, object]]:
+    """Build FWAPC GET op descriptors for init requests."""
+    return [
+        {
+            _PAIRING_HTTP_BODY_KEY: {},
+            _PAIRING_HTTP_RESULT_KEY: result_key,
+            _PAIRING_HTTP_METHOD_KEY: "GET",
+            _PAIRING_HTTP_PATH_KEY: path,
+        }
+        for result_key, path in ops
+    ]
+
+
 class FirewallaApiClient:
     """Strictly local client for the Encipher runtime endpoint."""
 
@@ -648,6 +674,7 @@ class FirewallaApiClient:
             data={
                 _COMMAND_GET_KEY: DEFAULT_INIT_TARGET,
                 _COMMAND_INIT_INCLUDE_INACTIVE_HOSTS_KEY: True,
+                _PAIRING_FWAPC_OPS_KEY: _build_fwapc_ops(_RUNTIME_FWAPC_OPS),
             },
             target=DEFAULT_INIT_TARGET,
             log_level=log_level,
@@ -796,32 +823,7 @@ class FirewallaApiClient:
                     _PAIRING_HTTP_PATH_KEY: "/info",
                 }
             ],
-            _PAIRING_FWAPC_OPS_KEY: [
-                {
-                    _PAIRING_HTTP_BODY_KEY: {},
-                    _PAIRING_HTTP_RESULT_KEY: "stationControls",
-                    _PAIRING_HTTP_METHOD_KEY: "GET",
-                    _PAIRING_HTTP_PATH_KEY: "/config/stations",
-                },
-                {
-                    _PAIRING_HTTP_BODY_KEY: {},
-                    _PAIRING_HTTP_RESULT_KEY: "switchTopology",
-                    _PAIRING_HTTP_METHOD_KEY: "GET",
-                    _PAIRING_HTTP_PATH_KEY: "/status/wired_station",
-                },
-                {
-                    _PAIRING_HTTP_BODY_KEY: {},
-                    _PAIRING_HTTP_RESULT_KEY: "switchInfo",
-                    _PAIRING_HTTP_METHOD_KEY: "GET",
-                    _PAIRING_HTTP_PATH_KEY: "/status/switch",
-                },
-                {
-                    _PAIRING_HTTP_BODY_KEY: {},
-                    _PAIRING_HTTP_RESULT_KEY: "fwapcCountry",
-                    _PAIRING_HTTP_METHOD_KEY: "GET",
-                    _PAIRING_HTTP_PATH_KEY: "/config/country",
-                },
-            ],
+            _PAIRING_FWAPC_OPS_KEY: _build_fwapc_ops(_PAIRING_FWAPC_OPS),
             _PAIRING_EMBEDDED_OPS_KEY: [
                 {
                     "item": _PAIRING_EMBEDDED_OPS_ITEM_EVENTS,

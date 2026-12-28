@@ -85,7 +85,18 @@ async def test_runtime_init_payload_requests_inactive_hosts() -> None:
     assert mock_send.await_count == 1
     assert mock_send.await_args_list[0].kwargs == {
         "message_type": "init",
-        "data": {"get": "0.0.0.0", "includeInactiveHosts": True},
+        "data": {
+            "get": "0.0.0.0",
+            "includeInactiveHosts": True,
+            "fwapcOps": [
+                {
+                    "body": {},
+                    "key": "switchTopology",
+                    "method": "GET",
+                    "path": "/status/wired_station",
+                }
+            ],
+        },
         "target": "0.0.0.0",
         "log_level": logging.DEBUG,
     }

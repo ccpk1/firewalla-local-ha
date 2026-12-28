@@ -1183,8 +1183,8 @@
           }
         }
       },
-      "ssid_tx_bytes": {
-        "name": "{ssid_name} transmitted",
+      "ssid_band_tx_bytes": {
+        "name": "{ssid_name} transmitted {band}",
         "state_attributes": {
           "integration": {
             "name": "Integration"
@@ -1197,8 +1197,8 @@
           }
         }
       },
-      "ssid_rx_bytes": {
-        "name": "{ssid_name} received",
+      "ssid_band_rx_bytes": {
+        "name": "{ssid_name} received {band}",
         "state_attributes": {
           "integration": {
             "name": "Integration"
