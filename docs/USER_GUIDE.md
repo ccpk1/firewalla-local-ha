@@ -52,9 +52,9 @@ Firewalla Local can expose these main surface areas:
 - Firewalla appliance monitoring on the main router device
 - a diagnostic `Sync runtime` button on the main router device
 - per-network status binary sensors for every LAN, VLAN, VPN, and WAN
-- per-SSID status binary sensors, toggle switches, a disabled-by-default client
-  sensor, and per-band traffic sensors for every wireless network when Firewalla
-  AP7 access points are present
+- per-SSID status binary sensors and toggle switches for every wireless network
+  when Firewalla AP7 access points are present, carrying client count and
+  per-band traffic as attributes
 - per-AP system-status, health, client, radio, and diagnostic entities on a dedicated
   device per access point when Firewalla AP7 access points are present
 - watched-device binary sensors for selected endpoints
@@ -557,7 +557,7 @@ and UUID. You do not need a service call to read any of it.
 | WAN speed-test sensors | full test result: upload, latency, jitter, packet loss, server detail, ISP, public IP, timestamp, WAN identity |
 | WAN internet-quality sensors | ping target, sampled time, mean/max/median/min latency, packet loss, WAN identity |
 | Per-network binary sensor | kind, VLAN ID, ports, IPv4/IPv6 addresses and subnets, gateway, DNS, DHCP config, device count, mDNS/SSDP relay, Block ICMP, usage windows, and ranked `top_talkers` (top 5 by combined up/down traffic) |
-| Per-SSID and per-AP entities | band, encryption, WPA3, VLAN, interface, paused state; AP channels (2.4/5/6 GHz), LED, TX power (legacy and per-band), channel width per band, country, mesh mode, timezone, firmware version, backhaul state, healthy since, upstream RSSI/RX/TX rates, and client count |
+| Per-SSID and per-AP entities | band, encryption, WPA3, VLAN, interface, paused state, client count, and per-band traffic; AP channels (2.4/5/6 GHz), LED, TX power (legacy and per-band), channel width per band, country, mesh mode, timezone, firmware version, backhaul state, client counts, radio temperature, CPU, free memory, boot time, latency, uplink speed, and upstream RSSI/RX/TX rates |
 | Watched-device binary sensor | IP, device group, network name, connection type, download and upload usage, last-active, the host's Monitoring setting, and conditional Wi-Fi details (SSID, band, RSSI, AP, channel, SNR, TX/RX rates) when wireless |
 | Watched-user sensor | associated device group and names, device count, unique usage, per-app usage, derived last-active |
 | Alarm entities | active/archived/pending counts, per-category counts, and the latest alarm's type, device, message, time, and ID |
@@ -795,26 +795,15 @@ The per-SSID attributes include:
 - encryption and WPA3 state
 - VLAN ID and interface when applicable
 - paused state
+- `client_count` — connected clients across all APs (from `staInfo`)
+- per-band AP-side traffic counters: `transmitted_bytes_2g` /
+  `transmitted_bytes_5g` / `transmitted_bytes_6g` and `received_bytes_2g` /
+  `received_bytes_5g` / `received_bytes_6g`
 
-Each SSID also provides a disabled-by-default client sensor and per-band
-traffic sensors on the main Firewalla device:
-
-- **`<SSID> clients`** — connected client count across all APs (from `staInfo`)
-  (disabled by default)
-- **`<SSID> transmitted <band>`** — summed `txBytes` across matching AP
-  wireless interfaces on that band (`bytes`, `total_increasing`)
-- **`<SSID> received <band>`** — summed `rxBytes` across matching AP wireless
-  interfaces on that band (`bytes`, `total_increasing`)
-
-Traffic sensors are created for 2.4 GHz, 5 GHz, and 6 GHz and enabled at setup
-for bands where the SSID has a live AP interface; other bands are disabled.
-Keeping each band separate means a radio restart only resets that band's
-counter.
-
-> Note: the transmitted and received sensors report the AP wireless interface
-> counters directly (`txBytes` / `rxBytes` from the AP's side) rather than
-> mapping them to client upload/download. AP reboots reset these counters,
-> which Home Assistant handles via `total_increasing`.
+> Note: the traffic attributes report the AP wireless interface counters
+> directly (`txBytes` / `rxBytes` from the AP's side) rather than mapping them
+> to client upload/download. Keeping each band separate means a radio restart
+> only resets that band's counter.
 
 Use these entities for a live, per-wireless-network status and control view on
 your dashboards. For a structured read of the full wireless configuration, use
@@ -830,22 +819,10 @@ its parent.
 Each AP device exposes:
 
 - **AP Status** binary sensor — reflects whether the access point is currently
-  present in the runtime payload
+  present in the runtime payload and carries the full AP telemetry snapshot
 - **Health** binary sensor (`problem`) — turns on when the AP reports a `healthy`
-  state other than `"Healthy"`
-- **Clients** sensor — total connected clients (from `switchTopology` when
-  present, falling back to `staInfo`; unavailable only when the AP disappears,
-  `unknown` when no count is known)
-- **Clients `<band>`** sensors (disabled by default) — per-band client counts
-  from `staInfo` for each radio band present on that AP (`2.4 GHz`, `5 GHz`,
-  `6 GHz`)
-- **Diagnostic sensors** (enabled by default under the Diagnostic category):
-  - **Radio temperature `<band>`** (°C) for each present band
-  - **CPU usage** (%)
-  - **Free memory** (%)
-  - **Uptime** (boot timestamp rounded to the minute)
-  - **Latency to Firewalla** (ms)
-  - **Uplink speed** (Mbit/s of the active connected Ethernet port)
+  state other than `"Healthy"`; carries `healthy`, `healthy_since_at`, and
+  `healthy_since_at_timestamp`
 
 The per-AP status attributes include:
 
@@ -858,9 +835,14 @@ The per-AP status attributes include:
   `channel_width_6g`, in MHz)
 - country, mesh mode, and timezone
 - pause-WiFi and disable-ACL state
-- live client count (from `switchTopology` or `staInfo`)
-- `firmware_version`, `backhaul_state`, `healthy_since` /
-  `healthy_since_timestamp`
+- `client_count` and per-band `client_count_2g` / `client_count_5g` /
+  `client_count_6g` (from `staInfo`, falling back to `switchTopology` for the
+  total)
+- per-band `radio_temperature_2g` / `radio_temperature_5g` /
+  `radio_temperature_6g` (°C)
+- `cpu_usage_percent`, `free_memory_percent`, `latency_ms`,
+  `uplink_speed_mbps`, and `booted_at` / `booted_at_timestamp`
+- `firmware_version`, `backhaul_state`
 - mesh upstream metrics (`upstream_rssi`, `upstream_rx_rate`,
   `upstream_tx_rate`; empty lists when wired)
 

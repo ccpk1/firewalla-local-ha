@@ -246,7 +246,19 @@ T7 (after CP2 approval, coordinator with user OK). Release `2.6.1`: merge the PR
   with the 2.6.1 fixes in one PR. Channel utilization deferred and removed per D5; F2 fixed
   (neutral icons) and F3 fixed (band/SSID client counts return `None` when `staInfo` is absent);
   F1, F4, and F5 remain follow-ups. Diagnostics numbered-token change kept (D3).
+- Attribute-first refactoring (2026-12-28, `ccpk1/issue73-wifi-fixes`): per-AP sensor entities
+  (`Clients`, `Clients <band>`, `Radio temperature <band>`, `CPU usage`, `Free memory`, `Uptime`,
+  `Latency to Firewalla`, `Uplink speed`) and per-SSID sensor entities (`<SSID> clients`,
+  `<SSID> transmitted/received <band>`) were folded into attributes on the existing `AP Status`,
+  `Health`, and `SSID Status` entities to match the integration's attribute-first pattern. Only
+  one new entity remains per AP (`Health`); per-SSID new entities are zero. `healthy_since` was
+  renamed to `healthy_since_at` / `healthy_since_at_timestamp` and moved to `Health`; `Uptime`
+  became `booted_at` / `booted_at_timestamp`. The AP and SSID reconcilers now keep only status
+  and Health (AP) or status and switch (SSID) unique IDs, retiring previously created AP/SSID
+  sensor entries.
 
 ## Done
 
-Upstream PR prepared for issue #73, grouped with the 2.6.1 fixes. Release `2.6.1`.
+Upstream PR prepared for issue #73, grouped with the 2.6.1 fixes. Release `2.6.1`; follow-up
+branch `ccpk1/issue73-wifi-fixes` aligns AP/SSID telemetry with the attribute-first entity
+pattern.

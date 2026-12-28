@@ -547,7 +547,6 @@ def test_access_point_status_defaults_and_live_fields() -> None:
     assert minimal.channel_width_by_band == {}
     assert minimal.firmware_version is None
     assert minimal.backhaul_state is None
-    assert minimal.healthy_since is None
     assert minimal.upstream_rssi is None
     assert minimal.upstream_rx_rate is None
     assert minimal.upstream_tx_rate is None
@@ -559,7 +558,6 @@ def test_access_point_status_defaults_and_live_fields() -> None:
         channel_width_by_band={"2g": 20, "5g": 80, "6g": 160},
         firmware_version="1.2.3",
         backhaul_state="wired",
-        healthy_since=1700000000.0,
         upstream_rssi=(-58,),
         upstream_rx_rate=(866,),
         upstream_tx_rate=(780,),
@@ -569,7 +567,6 @@ def test_access_point_status_defaults_and_live_fields() -> None:
     assert populated.channel_width_by_band == {"2g": 20, "5g": 80, "6g": 160}
     assert populated.firmware_version == "1.2.3"
     assert populated.backhaul_state == "wired"
-    assert populated.healthy_since == 1700000000.0
     assert populated.upstream_rssi == (-58,)
     assert populated.upstream_rx_rate == (866,)
     assert populated.upstream_tx_rate == (780,)

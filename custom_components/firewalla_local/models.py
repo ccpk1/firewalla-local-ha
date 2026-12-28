@@ -362,7 +362,6 @@ class FirewallaAccessPointStatus:
     client_count: int | None = None
     firmware_version: str | None = None
     backhaul_state: str | None = None
-    healthy_since: float | None = None
     upstream_rssi: tuple[int | float, ...] | None = None
     upstream_rx_rate: tuple[int | float, ...] | None = None
     upstream_tx_rate: tuple[int | float, ...] | None = None

@@ -275,7 +275,6 @@ def test_parse_three_band_and_two_band_aps_with_tx_power_object_and_string() -> 
     assert status1.channel_width_by_band == {"2g": 40, "5g": 80, "6g": 160}
     assert status1.firmware_version == "1.2.3"
     assert status1.backhaul_state == "wired"
-    assert status1.healthy_since == 1700000100.0
     assert status1.upstream_rssi == ()
     assert status1.upstream_rx_rate == ()
     assert status1.upstream_tx_rate == ()
@@ -298,9 +297,6 @@ def test_parse_three_band_and_two_band_aps_with_tx_power_object_and_string() -> 
     assert manager.get_ssid_band_rx_bytes("TestGuest", "2g") == 0
     assert manager.get_ssid_band_tx_bytes("TestGuest", "5g") is None
     assert manager.get_ssid_band_rx_bytes("TestGuest", "5g") is None
-    assert manager.has_ssid_band_interface("TestNet", "6g") is True
-    assert manager.has_ssid_band_interface("TestGuest", "2g") is True
-    assert manager.has_ssid_band_interface("TestGuest", "5g") is False
 
     # staInfo lookup with missing optional keys
     sta_partial = manager.get_sta_connection("02:00:00:00:AA:02")

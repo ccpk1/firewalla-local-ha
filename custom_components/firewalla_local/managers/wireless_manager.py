@@ -343,7 +343,6 @@ class FirewallaWirelessManager(FirewallaBaseManager):
         self._ssid_client_counts: dict[str, int] = {}
         self._ssid_band_tx_bytes: dict[tuple[str, str], int] = {}
         self._ssid_band_rx_bytes: dict[tuple[str, str], int] = {}
-        self._ssid_live_bands: set[tuple[str, str]] = set()
         self._has_sta_data: bool = False
         self._topology_tree: tuple[dict[str, Any], ...] = ()
         self._missing_topology_polls: int = 0
@@ -519,10 +518,6 @@ class FirewallaWirelessManager(FirewallaBaseManager):
             return None
         return self._ssid_client_counts.get(ssid_name, 0)
 
-    def has_ssid_band_interface(self, ssid_name: str, band: str) -> bool:
-        """Return whether an SSID has a live AP interface on this band."""
-        return (ssid_name, band) in self._ssid_live_bands
-
     def get_ssid_band_tx_bytes(self, ssid_name: str, band: str) -> int | None:
         """Return summed txBytes for one SSID and band across all AP interfaces."""
         return self._ssid_band_tx_bytes.get((ssid_name, band))
@@ -652,7 +647,6 @@ class FirewallaWirelessManager(FirewallaBaseManager):
         """Parse live AP7 radio, health, uplink, and per-SSID traffic data."""
         self._ssid_band_tx_bytes = {}
         self._ssid_band_rx_bytes = {}
-        self._ssid_live_bands = set()
 
         raw_live_assets = self._last_payload.get(_RAW_ASSETS_KEY)
         if not isinstance(raw_live_assets, dict) or not access_points:
@@ -709,7 +703,6 @@ class FirewallaWirelessManager(FirewallaBaseManager):
                     ssid = _as_str(raw_intf.get(_RAW_SSID_KEY))
                     if ssid is not None and band is not None:
                         ssid_band = (ssid, band)
-                        self._ssid_live_bands.add(ssid_band)
                         if tx_bytes is not None and tx_bytes >= 0:
                             self._ssid_band_tx_bytes[ssid_band] = (
                                 self._ssid_band_tx_bytes.get(ssid_band, 0) + tx_bytes
@@ -980,7 +973,6 @@ class FirewallaWirelessManager(FirewallaBaseManager):
             client_count=ap.client_count,
             firmware_version=(live.firmware_version if live is not None else None),
             backhaul_state=(live.backhaul_state if live is not None else None),
-            healthy_since=(live.healthy_since if live is not None else None),
             upstream_rssi=(live.upstream_rssis if live is not None else None),
             upstream_rx_rate=(live.upstream_rx_rates if live is not None else None),
             upstream_tx_rate=(live.upstream_tx_rates if live is not None else None),

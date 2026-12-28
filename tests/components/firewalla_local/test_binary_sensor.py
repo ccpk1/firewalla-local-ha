@@ -14,6 +14,8 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.firewalla_local.const import (
     ATTR_AP_BACKHAUL_STATE,
+    ATTR_AP_BOOTED_AT,
+    ATTR_AP_BOOTED_AT_TIMESTAMP,
     ATTR_AP_CHANNEL_2G,
     ATTR_AP_CHANNEL_5G,
     ATTR_AP_CHANNEL_6G,
@@ -21,21 +23,32 @@ from custom_components.firewalla_local.const import (
     ATTR_AP_CHANNEL_WIDTH_5G,
     ATTR_AP_CHANNEL_WIDTH_6G,
     ATTR_AP_CLIENT_COUNT,
+    ATTR_AP_CLIENT_COUNT_2G,
+    ATTR_AP_CLIENT_COUNT_5G,
+    ATTR_AP_CLIENT_COUNT_6G,
     ATTR_AP_COUNTRY,
+    ATTR_AP_CPU_USAGE_PERCENT,
     ATTR_AP_DISABLE_ACL,
     ATTR_AP_FIRMWARE_VERSION,
-    ATTR_AP_HEALTHY_SINCE,
-    ATTR_AP_HEALTHY_SINCE_TIMESTAMP,
+    ATTR_AP_FREE_MEMORY_PERCENT,
+    ATTR_AP_HEALTHY,
+    ATTR_AP_HEALTHY_SINCE_AT,
+    ATTR_AP_HEALTHY_SINCE_AT_TIMESTAMP,
+    ATTR_AP_LATENCY_MS,
     ATTR_AP_LED,
     ATTR_AP_MESH_MODE,
     ATTR_AP_MODEL,
     ATTR_AP_NAME,
     ATTR_AP_PAUSE_WIFI,
+    ATTR_AP_RADIO_TEMPERATURE_2G,
+    ATTR_AP_RADIO_TEMPERATURE_5G,
+    ATTR_AP_RADIO_TEMPERATURE_6G,
     ATTR_AP_TIMEZONE,
     ATTR_AP_TX_POWER,
     ATTR_AP_TX_POWER_2G,
     ATTR_AP_TX_POWER_5G,
     ATTR_AP_TX_POWER_6G,
+    ATTR_AP_UPLINK_SPEED_MBPS,
     ATTR_AP_UPSTREAM_RSSI,
     ATTR_AP_UPSTREAM_RX_RATE,
     ATTR_AP_UPSTREAM_TX_RATE,
@@ -57,10 +70,17 @@ from custom_components.firewalla_local.const import (
     ATTR_NETWORK_VLAN_ID,
     ATTR_PURPOSE,
     ATTR_SSID_BAND,
+    ATTR_SSID_CLIENT_COUNT,
     ATTR_SSID_ENCRYPTION,
     ATTR_SSID_INTERFACE,
     ATTR_SSID_NAME,
     ATTR_SSID_PAUSED,
+    ATTR_SSID_RECEIVED_BYTES_2G,
+    ATTR_SSID_RECEIVED_BYTES_5G,
+    ATTR_SSID_RECEIVED_BYTES_6G,
+    ATTR_SSID_TRANSMITTED_BYTES_2G,
+    ATTR_SSID_TRANSMITTED_BYTES_5G,
+    ATTR_SSID_TRANSMITTED_BYTES_6G,
     ATTR_SSID_VLAN_ID,
     ATTR_SSID_WPA3,
     ATTR_SYSTEM_BLUETOOTH_MAC,
@@ -95,6 +115,7 @@ from custom_components.firewalla_local.const import (
     CONF_AID,
     CONF_EID,
     CONF_ENABLE_NETWORK_ENTITIES,
+    CONF_ENABLE_SSID_ENTITIES,
     CONF_GID,
     CONF_HOST,
     CONF_LICENSE,
@@ -1970,6 +1991,9 @@ async def test_ssid_binary_sensor_exposes_state_and_attributes(
     assert state.attributes[ATTR_SSID_VLAN_ID] == 100
     assert state.attributes[ATTR_SSID_INTERFACE] == "br1"
     assert state.attributes[ATTR_SSID_PAUSED] is False
+    assert state.attributes[ATTR_SSID_CLIENT_COUNT] is None
+    assert state.attributes[ATTR_SSID_TRANSMITTED_BYTES_2G] is None
+    assert state.attributes[ATTR_SSID_RECEIVED_BYTES_2G] is None
 
 
 async def test_ssid_binary_sensor_reflects_paused_state(
@@ -2285,6 +2309,18 @@ async def test_ap_status_binary_sensor_exposes_live_attributes_and_stainfo_count
                 "version": "1.2.3",
                 "healthy": "Healthy",
                 "healthySince": 1700000100,
+                "cpu": 30.04,
+                "freeMem": 0.4248,
+                "ts": 1700003642,
+                "sysUptime": 3600,
+                "latencyToController": 1.214,
+                "activeUplink": "eth1.32",
+                "eths": {"eth1": {"connected": True, "linkSpeed": 2500}},
+                "wifis": {
+                    "wifi0": {"band": "2g", "temp": 42},
+                    "wifi1": {"band": "5g", "temp": 46},
+                    "wifi2": {"band": "6g", "temp": 49},
+                },
                 "backhaulState": "wired",
                 "upstreamRSSIs": [-58],
                 "upstreamRxRates": [866],
@@ -2317,11 +2353,19 @@ async def test_ap_status_binary_sensor_exposes_live_attributes_and_stainfo_count
         "hosts": [
             {
                 "mac": "02:00:00:00:AA:01",
-                "staInfo": {"assetUID": "02:00:00:00:01:01", "ssid": "TestNet"},
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "band": "6g",
+                    "ssid": "TestNet",
+                },
             },
             {
                 "mac": "02:00:00:00:AA:02",
-                "staInfo": {"assetUID": "02:00:00:00:01:01", "ssid": "TestNet"},
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "band": "5g",
+                    "ssid": "TestNet",
+                },
             },
         ],
     }
@@ -2354,12 +2398,22 @@ async def test_ap_status_binary_sensor_exposes_live_attributes_and_stainfo_count
     assert state.attributes[ATTR_AP_CHANNEL_WIDTH_6G] == 160
     assert state.attributes[ATTR_AP_FIRMWARE_VERSION] == "1.2.3"
     assert state.attributes[ATTR_AP_BACKHAUL_STATE] == "wired"
-    assert state.attributes[ATTR_AP_HEALTHY_SINCE] == "2023-11-14T22:15:00+00:00"
-    assert state.attributes[ATTR_AP_HEALTHY_SINCE_TIMESTAMP] == 1700000100.0
     assert state.attributes[ATTR_AP_UPSTREAM_RSSI] == [-58]
     assert state.attributes[ATTR_AP_UPSTREAM_RX_RATE] == [866]
     assert state.attributes[ATTR_AP_UPSTREAM_TX_RATE] == [780]
     assert state.attributes[ATTR_AP_CLIENT_COUNT] == 2
+    assert state.attributes[ATTR_AP_CLIENT_COUNT_2G] == 0
+    assert state.attributes[ATTR_AP_CLIENT_COUNT_5G] == 1
+    assert state.attributes[ATTR_AP_CLIENT_COUNT_6G] == 1
+    assert state.attributes[ATTR_AP_RADIO_TEMPERATURE_2G] == 42
+    assert state.attributes[ATTR_AP_RADIO_TEMPERATURE_5G] == 46
+    assert state.attributes[ATTR_AP_RADIO_TEMPERATURE_6G] == 49
+    assert state.attributes[ATTR_AP_CPU_USAGE_PERCENT] == 30.04
+    assert state.attributes[ATTR_AP_FREE_MEMORY_PERCENT] == 42.5
+    assert state.attributes[ATTR_AP_LATENCY_MS] == 1.214
+    assert state.attributes[ATTR_AP_UPLINK_SPEED_MBPS] == 2500
+    assert state.attributes[ATTR_AP_BOOTED_AT] == "2023-11-14T22:14:00+00:00"
+    assert state.attributes[ATTR_AP_BOOTED_AT_TIMESTAMP] == 1700000040.0
 
     entity_entry = er.async_get(hass).async_get("binary_sensor.lab_ap_ap_status")
     assert entity_entry is not None
@@ -2414,8 +2468,16 @@ async def test_ap_status_binary_sensor_old_firmware_leaves_new_attributes_none(
     assert state.attributes[ATTR_AP_CHANNEL_WIDTH_6G] is None
     assert state.attributes[ATTR_AP_FIRMWARE_VERSION] is None
     assert state.attributes[ATTR_AP_BACKHAUL_STATE] is None
-    assert state.attributes[ATTR_AP_HEALTHY_SINCE] is None
-    assert state.attributes[ATTR_AP_HEALTHY_SINCE_TIMESTAMP] is None
+    assert state.attributes[ATTR_AP_CLIENT_COUNT_2G] is None
+    assert state.attributes[ATTR_AP_CLIENT_COUNT_5G] is None
+    assert state.attributes[ATTR_AP_CLIENT_COUNT_6G] is None
+    assert state.attributes[ATTR_AP_RADIO_TEMPERATURE_2G] is None
+    assert state.attributes[ATTR_AP_CPU_USAGE_PERCENT] is None
+    assert state.attributes[ATTR_AP_FREE_MEMORY_PERCENT] is None
+    assert state.attributes[ATTR_AP_LATENCY_MS] is None
+    assert state.attributes[ATTR_AP_UPLINK_SPEED_MBPS] is None
+    assert state.attributes[ATTR_AP_BOOTED_AT] is None
+    assert state.attributes[ATTR_AP_BOOTED_AT_TIMESTAMP] is None
     assert state.attributes[ATTR_AP_UPSTREAM_RSSI] is None
     assert state.attributes[ATTR_AP_UPSTREAM_RX_RATE] is None
     assert state.attributes[ATTR_AP_UPSTREAM_TX_RATE] is None
@@ -2606,7 +2668,7 @@ async def test_ap_health_binary_sensor_states_and_reconcile(
             }
         },
         "assets": {
-            "02:00:00:00:01:01": {"healthy": "Healthy"},
+            "02:00:00:00:01:01": {"healthy": "Healthy", "healthySince": 1700000100},
             "02:00:00:00:01:02": {"healthy": "Degraded"},
             "02:00:00:00:01:03": {"cpu": 10.0},
         },
@@ -2633,10 +2695,18 @@ async def test_ap_health_binary_sensor_states_and_reconcile(
     assert healthy_state is not None
     assert healthy_state.state == STATE_OFF
     assert healthy_state.attributes["device_class"] == "problem"
+    assert healthy_state.attributes[ATTR_AP_HEALTHY] == "Healthy"
+    assert healthy_state.attributes[ATTR_AP_HEALTHY_SINCE_AT] == (
+        "2023-11-14T22:15:00+00:00"
+    )
+    assert healthy_state.attributes[ATTR_AP_HEALTHY_SINCE_AT_TIMESTAMP] == 1700000100.0
     assert degraded_state is not None
     assert degraded_state.state == STATE_ON
+    assert degraded_state.attributes[ATTR_AP_HEALTHY] == "Degraded"
+    assert degraded_state.attributes[ATTR_AP_HEALTHY_SINCE_AT] is None
     assert unknown_state is not None
     assert unknown_state.state == STATE_UNKNOWN
+    assert unknown_state.attributes[ATTR_AP_HEALTHY] is None
     assert offline_state is not None
     assert offline_state.state == STATE_UNAVAILABLE
 
@@ -2777,3 +2847,144 @@ async def test_ap_health_binary_sensor_skips_switches_keeps_status_and_reconcile
         f"{entry.entry_id}_ap_02:00:00:00:03:01_system_status_binary_sensor"
         not in remaining_uids
     )
+
+
+async def test_ssid_binary_sensor_exposes_live_traffic_attributes(
+    hass: HomeAssistant,
+) -> None:
+    """Test SSID status carries client count and per-band traffic attributes."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    payload = _ssid_runtime_payload()
+    payload["assets"] = {
+        "20:6D:31:71:1D:D0": {
+            "mac": "20:6D:31:71:1D:D0",
+            "aps": {
+                "ath0": {
+                    "ssid": "Castle Guest",
+                    "band": "2g",
+                    "txBytes": 400,
+                    "rxBytes": 900,
+                },
+                "ath1": {
+                    "ssid": "Castle Guest",
+                    "band": "5g",
+                    "txBytes": 1200,
+                    "rxBytes": 3400,
+                },
+            },
+        }
+    }
+    payload["hosts"] = [
+        {
+            "mac": "02:00:00:00:AA:01",
+            "staInfo": {
+                "assetUID": "20:6D:31:71:1D:D0",
+                "ssid": "Castle Guest",
+                "band": "5g",
+            },
+        },
+        {
+            "mac": "02:00:00:00:AA:02",
+            "staInfo": {
+                "assetUID": "20:6D:31:71:1D:D0",
+                "ssid": "Castle Guest",
+                "band": "2g",
+            },
+        },
+    ]
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = hass.states.get("binary_sensor.firewalla_ssid_castle_guest_status")
+    assert state is not None
+    assert state.attributes[ATTR_SSID_CLIENT_COUNT] == 2
+    assert state.attributes[ATTR_SSID_TRANSMITTED_BYTES_2G] == 400
+    assert state.attributes[ATTR_SSID_RECEIVED_BYTES_2G] == 900
+    assert state.attributes[ATTR_SSID_TRANSMITTED_BYTES_5G] == 1200
+    assert state.attributes[ATTR_SSID_RECEIVED_BYTES_5G] == 3400
+    assert state.attributes[ATTR_SSID_TRANSMITTED_BYTES_6G] is None
+    assert state.attributes[ATTR_SSID_RECEIVED_BYTES_6G] is None
+
+
+async def test_ap_and_ssid_reconcile_retire_old_sensor_entities(
+    hass: HomeAssistant,
+) -> None:
+    """Test setup reconcile drops retired AP and SSID sensor registry entries."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={CONF_ENABLE_SSID_ENTITIES: True},
+    )
+    entry.add_to_hass(hass)
+
+    registry = er.async_get(hass)
+    old_ap_sensor = registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{entry.entry_id}_ap_20:6D:31:71:1D:D0_clients_sensor",
+        config_entry=entry,
+    )
+    old_ssid_sensor = registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{entry.entry_id}_ssid_f185dc47-2730-48a8-844c-b57aa31af4ba_clients_sensor",
+        config_entry=entry,
+    )
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_ssid_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert registry.async_get(old_ap_sensor.entity_id) is None
+    assert registry.async_get(old_ssid_sensor.entity_id) is None
+    assert (
+        registry.async_get("binary_sensor.firewalla_ssid_castle_guest_status")
+        is not None
+    )
+    assert registry.async_get("switch.firewalla_ssid_castle_guest") is not None
+    assert registry.async_get("binary_sensor.main_floor_ap_status") is not None
+    assert registry.async_get("binary_sensor.main_floor_health") is not None
