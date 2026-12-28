@@ -4,9 +4,35 @@
 
 - Initiative: Host-scoped rule label for device Internet Block rules
 - Issue: <https://github.com/ccpk1/firewalla-local-ha/issues/75>
-- Status: In process — ready to implement
-- Suggested branch: `ccpk1/issue75-host-rule-label`
+- Status: Completed — 2026-12-28
+- Branch: `ccpk1/issue75-host-rule-label`
 - Change size: one production file, several test files, documentation/comments
+
+## Completion summary
+
+- Host-scoped Internet Block rules (`target: TAG`, `type: mac`, no `tag`, host
+  MACs in `scope`) now resolve their readable name through the host inventory as
+  `<host_name> [<MAC>]`, falling back to the MAC alone for an unknown host or a
+  host named after its own MAC.
+- The fix lives in `FirewallaApiClient._resolve_target_name` via a new
+  `_resolve_host_scope_name` helper; host lookup keys and scope entries are both
+  normalized with `normalize_mac_address`.
+- `applies_to` / `applies_to_kind` remain tag-backed group/user/network scope;
+  `scope` keeps the host MACs, and `target` stays `null` for `TAG`-scoped rules.
+- Config-flow options, switch names, `get_rules`, runtime inventory, and
+  diagnostics all pick up the label from the single normalization change.
+- Docs updated with host-scoped naming and the durable-rule guidance (create an
+  **always block** and pause it; timed app blocks are temporary rules that lose
+  their rule id).
+- Confirmed against the dev box: rule `813` now lists as
+  `[813] block internet for Wopet [A0:9F:10:68:0D:3C] (enabled)`.
+
+## Validation record
+
+- `python -m ruff check .` passed
+- `python -m ruff format .` applied
+- `python -m mypy custom_components/firewalla_local` passed (50 source files)
+- `python -m pytest tests/ -q` passed (947 tests)
 
 ## Problem
 
