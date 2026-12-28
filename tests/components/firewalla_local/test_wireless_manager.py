@@ -746,3 +746,61 @@ def test_malformed_topology_children_are_ignored() -> None:
     manager.handle_refresh(payload)
 
     assert manager.get_wireless_connections() == ()
+
+
+def test_wireless_connections_survive_missing_topology_polls() -> None:
+    """Retained topology keeps connections through failed polls, then drops."""
+    manager = _make_manager()
+    payload: dict[str, object] = {
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Lab AP"},
+                    }
+                }
+            }
+        },
+        "switchTopology": {
+            "info": {
+                "tree": [
+                    {
+                        "type": "box",
+                        "children": [
+                            {
+                                "type": "ap",
+                                "mac": "02:00:00:00:01:01",
+                                "name": "Lab AP",
+                                "children": [
+                                    {
+                                        "type": "device",
+                                        "mac": "02:00:00:00:AA:01",
+                                        "connectionType": "wireless",
+                                        "ssid": "TestNet",
+                                        "band": "5g",
+                                        "rssi": -55,
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    }
+
+    manager.handle_refresh(payload)
+    connections = manager.get_wireless_connections()
+    assert len(connections) == 1
+    assert connections[0].mac == "02:00:00:00:AA:01"
+    assert connections[0].ssid == "TestNet"
+
+    payload_no_topology: dict[str, object] = {
+        "networkConfig": payload["networkConfig"],
+    }
+    manager.handle_refresh(payload_no_topology)
+    manager.handle_refresh(payload_no_topology)
+    assert len(manager.get_wireless_connections()) == 1
+    manager.handle_refresh(payload_no_topology)
+    assert manager.get_wireless_connections() == ()

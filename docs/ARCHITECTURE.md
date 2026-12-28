@@ -778,9 +778,12 @@ AP device model (AP7):
 - device lifecycle is manager-owned: `async_reconcile_ap_devices` creates,
 	updates, and prunes AP devices at setup, mirroring the tracked-client device
 	pattern; the tracked-client and AP prune loops each skip the other family
-- each AP device exposes one system-status binary sensor
-	(`FirewallaAccessPointStatusBinarySensor`) carrying channel, LED, TX power,
-	country, mesh mode, timezone, pause-WiFi/ACL state, and live client count
+- each AP7 device exposes a system-status binary sensor
+	(`FirewallaAccessPointStatusBinarySensor`) carrying the AP telemetry snapshot
+	(channel, LED, TX power, country, mesh mode, timezone, pause-WiFi/ACL state,
+	client counts, radio temperature, CPU, memory, latency, uplink speed, boot
+	time) and a Health binary sensor carrying the live health state; AP metrics
+	stay attributes rather than per-metric entities
 - the AP device name follows the Firewalla app (source of record); entity IDs
 	are stable at creation and are not auto-regenerated on device renames — users
 	regenerate them manually via the Home Assistant device management screen

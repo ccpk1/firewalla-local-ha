@@ -55,8 +55,9 @@ Firewalla Local can expose these main surface areas:
 - per-SSID status binary sensors and toggle switches for every wireless network
   when Firewalla AP7 access points are present, carrying client count and
   per-band traffic as attributes
-- per-AP system-status, health, client, radio, and diagnostic entities on a dedicated
-  device per access point when Firewalla AP7 access points are present
+- per-AP status and health entities on a dedicated device per access point
+  when Firewalla AP7 access points are present, carrying radio, client, and
+  diagnostic telemetry as attributes
 - watched-device binary sensors for selected endpoints
 - watched-user usage sensors for selected Firewalla users
 - alarm-active and active-alarm-count entities with bounded category summaries
@@ -585,8 +586,8 @@ It currently exposes:
 - WAN-scoped internet-quality ping latency and packet-loss sensors
 - a diagnostic `Sync runtime` button
 - per-network status binary sensors (LAN, VLAN, VPN, WAN)
-- per-SSID status binary sensors, toggle switches, and disabled-by-default client
-  and traffic sensors when AP7 access points are present
+- per-SSID status binary sensors and toggle switches when AP7 access points are
+  present, carrying client count and per-band traffic as attributes
 
 ### System-status binary sensor
 

@@ -574,3 +574,63 @@ def test_redact_runtime_init_payload_redacts_switch_topology_and_errors() -> Non
     assert "192.168.1.1" not in serialized
     assert "failed to reach" not in serialized
     assert redacted["switchTopology"]["errors"] == ["**REDACTED**", 5]
+
+
+def test_non_topology_errors_keep_pattern_redaction() -> None:
+    """Only topology and switchInfo errors get wholesale redaction."""
+    payload = {
+        "other": {
+            "errors": ["failed to reach host at 192.168.1.1"],
+        }
+    }
+
+    redacted = redact_runtime_init_payload(payload)
+
+    assert redacted["other"]["errors"] == ["failed to reach host at **REDACTED_IP_1**"]
+
+
+def test_redact_runtime_init_payload_redacts_switch_info_secrets() -> None:
+    """switchInfo keys with credentials or device identity are redacted."""
+    payload = {
+        "switchInfo": {
+            "info": {
+                "02:00:00:00:03:01": {
+                    "wgPubKey": "wg-secret-key",
+                    "lastConfigHash": "hash-value",
+                    "snosMd5": "md5-value",
+                    "lldps": [
+                        {
+                            "port": "1",
+                            "chassis_id": "02:00:00:00:00:01",
+                            "sys_name": "Living Room Box",
+                            "remote_id": "02:00:00:00:00:01",
+                            "sys_description": "Firewalla Gold",
+                        }
+                    ],
+                    "systemStatus": {
+                        "modelName": "fwsw-B",
+                        "deviceName": "Switch 1",
+                        "macAddress": "02:00:00:00:03:01",
+                    },
+                }
+            },
+            "errors": ["failed to read switch"],
+        }
+    }
+
+    redacted = redact_runtime_init_payload(payload)
+
+    serialized = json.dumps(redacted)
+    for secret in (
+        "wg-secret-key",
+        "hash-value",
+        "md5-value",
+        "Living Room Box",
+        "Firewalla Gold",
+        "Switch 1",
+        "failed to read switch",
+    ):
+        assert secret not in serialized
+    record = next(iter(redacted["switchInfo"]["info"].values()))
+    assert record["systemStatus"]["modelName"] == "fwsw-B"
+    assert redacted["switchInfo"]["errors"] == ["**REDACTED**"]
