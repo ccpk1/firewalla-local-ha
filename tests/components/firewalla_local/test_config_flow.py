@@ -377,8 +377,8 @@ async def test_user_flow_retries_local_runtime_activation_on_http_412(hass) -> N
         validation_attempts += 1
         if validation_attempts == 1:
             raise FirewallaLocalRuntimeNotReadyError(
-                "Firewalla local runtime has not accepted the new pairing "
-                'yet: HTTP 412: {"error":{}}'
+                "Firewalla local runtime did not accept the pairing credentials: "
+                'HTTP 412: {"error":{}}'
             )
         return {}
 
@@ -436,8 +436,8 @@ async def test_user_flow_local_runtime_timeout_shows_specific_error(hass) -> Non
             "custom_components.firewalla_local.config_flow.FirewallaApiClient.async_get_pairing_runtime_init_payload",
             new=AsyncMock(
                 side_effect=FirewallaLocalRuntimeNotReadyError(
-                    "Firewalla local runtime has not accepted the new pairing yet: "
-                    'HTTP 412: {"error":{}}'
+                    "Firewalla local runtime did not accept the pairing "
+                    'credentials: HTTP 412: {"error":{}}'
                 )
             ),
         ),
@@ -480,8 +480,8 @@ async def test_user_flow_logs_local_pairing_wait_details(hass, caplog) -> None:
         validation_attempts += 1
         if validation_attempts == 1:
             raise FirewallaLocalRuntimeNotReadyError(
-                "Firewalla local runtime has not accepted the new pairing "
-                'yet: HTTP 412: {"error":{}}'
+                "Firewalla local runtime did not accept the pairing credentials: "
+                'HTTP 412: {"error":{}}'
             )
         return {}
 
@@ -979,8 +979,8 @@ async def test_reauth_local_runtime_timeout_shows_specific_error(hass) -> None:
             "custom_components.firewalla_local.config_flow.FirewallaApiClient.async_get_pairing_runtime_init_payload",
             new=AsyncMock(
                 side_effect=FirewallaLocalRuntimeNotReadyError(
-                    "Firewalla local runtime has not accepted the new pairing yet: "
-                    'HTTP 412: {"error":{}}'
+                    "Firewalla local runtime did not accept the pairing "
+                    'credentials: HTTP 412: {"error":{}}'
                 )
             ),
         ),

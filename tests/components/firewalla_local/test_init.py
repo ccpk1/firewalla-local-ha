@@ -8,10 +8,10 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import ATTR_DOMAIN, ATTR_SERVICE, EVENT_SERVICE_REGISTERED
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import ConfigEntryAuthFailed, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -19,6 +19,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.firewalla_local.api.exceptions import (
     FirewallaAuthError,
     FirewallaConnectionError,
+    FirewallaLocalRuntimeNotReadyError,
 )
 from custom_components.firewalla_local.binary_sensor import (
     FirewallaAlarmActiveBinarySensor,
@@ -1514,6 +1515,196 @@ async def test_coordinator_logs_unavailability_once_and_recovery(
 
     assert len(unavailable_messages) == 1
     assert len(recovery_messages) == 1
+
+
+async def test_coordinator_requests_reauth_after_sustained_http_412(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test a sustained local pairing rejection hands off to reauthentication."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_mock_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_mock_snapshot(),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    coordinator = entry.runtime_data.coordinator
+    rejection = FirewallaLocalRuntimeNotReadyError(
+        "Firewalla local runtime did not accept the pairing credentials: "
+        'HTTP 412: {"error":{}}'
+    )
+    rejection_started = datetime(2026, 12, 1, tzinfo=UTC)
+    clock = {"now": rejection_started}
+    caplog.set_level(logging.WARNING, logger="custom_components.firewalla_local.const")
+
+    with (
+        patch.object(
+            coordinator.client,
+            "async_get_runtime_init_payload",
+            AsyncMock(side_effect=rejection),
+        ),
+        patch.object(
+            coordinator.client,
+            "build_runtime_snapshot",
+            return_value=_mock_snapshot(),
+        ),
+        patch(
+            "custom_components.firewalla_local.coordinator.dt_util.utcnow",
+            side_effect=lambda: clock["now"],
+        ),
+    ):
+        await coordinator.async_refresh()
+        assert not coordinator.last_update_success
+        assert hass.config_entries.flow.async_progress_by_handler(DOMAIN) == []
+
+        clock["now"] = rejection_started + timedelta(minutes=14)
+        await coordinator.async_refresh()
+        assert hass.config_entries.flow.async_progress_by_handler(DOMAIN) == []
+
+        clock["now"] = rejection_started + timedelta(minutes=15)
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+    assert isinstance(coordinator.last_exception, ConfigEntryAuthFailed)
+    reauth_flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert [flow["context"]["source"] for flow in reauth_flows] == [SOURCE_REAUTH]
+    assert "reauthentication will be requested" in caplog.text
+    assert "starting reauthentication" in caplog.text
+
+
+async def test_coordinator_clears_412_rejection_after_recovery(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test a successful refresh clears the pairing rejection deadline."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_mock_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_mock_snapshot(),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    coordinator = entry.runtime_data.coordinator
+    rejection = FirewallaLocalRuntimeNotReadyError(
+        "Firewalla local runtime did not accept the pairing credentials: "
+        'HTTP 412: {"error":{}}'
+    )
+    rejection_started = datetime(2026, 12, 1, tzinfo=UTC)
+    clock = {"now": rejection_started}
+    caplog.set_level(logging.INFO, logger="custom_components.firewalla_local.const")
+
+    with (
+        patch.object(
+            coordinator.client,
+            "async_get_runtime_init_payload",
+            AsyncMock(side_effect=[rejection, _mock_runtime_payload(), rejection]),
+        ),
+        patch.object(
+            coordinator.client,
+            "build_runtime_snapshot",
+            return_value=_mock_snapshot(),
+        ),
+        patch(
+            "custom_components.firewalla_local.coordinator.dt_util.utcnow",
+            side_effect=lambda: clock["now"],
+        ),
+    ):
+        await coordinator.async_refresh()
+        clock["now"] = rejection_started + timedelta(minutes=1)
+        await coordinator.async_refresh()
+        clock["now"] = rejection_started + timedelta(minutes=16)
+        await coordinator.async_refresh()
+        clock["now"] = rejection_started + timedelta(minutes=30)
+        await coordinator.async_refresh()
+
+    assert hass.config_entries.flow.async_progress_by_handler(DOMAIN) == []
+    assert "accepted the stored pairing credentials" in caplog.text
+
+
+async def test_setup_retry_escalates_sustained_http_412_to_reauth(
+    hass: HomeAssistant,
+) -> None:
+    """Test a retried setup escalates a sustained 412 instead of retrying forever."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+    )
+    entry.add_to_hass(hass)
+
+    rejection = FirewallaLocalRuntimeNotReadyError(
+        "Firewalla local runtime did not accept the pairing credentials: "
+        'HTTP 412: {"error":{}}'
+    )
+    rejection_started = datetime(2026, 12, 1, tzinfo=UTC)
+    clock = {"now": rejection_started}
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(side_effect=rejection),
+        ),
+        patch(
+            "custom_components.firewalla_local.coordinator.dt_util.utcnow",
+            side_effect=lambda: clock["now"],
+        ),
+    ):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+        assert entry.state is ConfigEntryState.SETUP_RETRY
+
+        clock["now"] = rejection_started + timedelta(minutes=15)
+        await entry.async_setup_locked(hass)
+        await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    reauth_flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert [flow["context"]["source"] for flow in reauth_flows] == [SOURCE_REAUTH]
 
 
 async def test_get_runtime_inventory_service_returns_markdown(
