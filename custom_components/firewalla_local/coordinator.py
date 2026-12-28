@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
@@ -14,7 +14,12 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import FirewallaApiClient, FirewallaApiError, FirewallaAuthError
+from .api import (
+    FirewallaApiClient,
+    FirewallaApiError,
+    FirewallaAuthError,
+    FirewallaLocalRuntimeNotReadyError,
+)
 from .const import (
     CONF_DEVICE_TRACKERS,
     CONF_ENABLE_NETWORK_ENTITIES,
@@ -41,6 +46,11 @@ from .const import (
 from .models import FirewallaRuntimeSnapshot
 
 _PENDING_PAIRING_INIT_PAYLOADS: str = "pending_pairing_init_payloads"
+_RUNTIME_REJECTION_SINCE: Final = "runtime_rejection_since"
+_RUNTIME_REJECTION_REAUTH_AFTER_MINUTES: Final = 15
+_RUNTIME_REJECTION_REAUTH_AFTER: Final = timedelta(
+    minutes=_RUNTIME_REJECTION_REAUTH_AFTER_MINUTES
+)
 
 if TYPE_CHECKING:
     from .managers import (
@@ -177,6 +187,51 @@ def pop_pending_pairing_init_payload(
 
 
 @callback
+def get_runtime_rejection_since(hass: HomeAssistant, entry_id: str) -> datetime | None:
+    """Return when the box first rejected one entry's stored pairing credentials."""
+    domain_data = hass.data.get(DOMAIN)
+    if not isinstance(domain_data, dict):
+        return None
+
+    rejections = domain_data.get(_RUNTIME_REJECTION_SINCE)
+    if not isinstance(rejections, dict):
+        return None
+
+    since = rejections.get(entry_id)
+    return since if isinstance(since, datetime) else None
+
+
+@callback
+def set_runtime_rejection_since(
+    hass: HomeAssistant, entry_id: str, since: datetime
+) -> None:
+    """Record when the box first rejected one entry's stored pairing credentials."""
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    rejections = domain_data.setdefault(_RUNTIME_REJECTION_SINCE, {})
+    if not isinstance(rejections, dict):
+        rejections = {}
+        domain_data[_RUNTIME_REJECTION_SINCE] = rejections
+    rejections[entry_id] = since
+
+
+@callback
+def clear_runtime_rejection_since(hass: HomeAssistant, entry_id: str) -> bool:
+    """Forget one entry's pairing rejection, returning whether one was recorded."""
+    domain_data = hass.data.get(DOMAIN)
+    if not isinstance(domain_data, dict):
+        return False
+
+    rejections = domain_data.get(_RUNTIME_REJECTION_SINCE)
+    if not isinstance(rejections, dict):
+        return False
+
+    cleared = rejections.pop(entry_id, None) is not None
+    if not rejections:
+        domain_data.pop(_RUNTIME_REJECTION_SINCE, None)
+    return cleared
+
+
+@callback
 def async_update_entry_options(
     hass: HomeAssistant,
     entry: FirewallaConfigEntry | ConfigEntry,
@@ -198,6 +253,7 @@ class FirewallaDataUpdateCoordinator(DataUpdateCoordinator[FirewallaRuntimeSnaps
         """Initialize the coordinator."""
         self.client = client
         self._license = config_entry.data[CONF_LICENSE]
+        self._entry_id = config_entry.entry_id
         self.last_init_payload: dict[str, object] | None = None
         self.last_runtime_data_updated_at: datetime | None = None
         self.host_manager: FirewallaHostManager | None = None
@@ -260,11 +316,41 @@ class FirewallaDataUpdateCoordinator(DataUpdateCoordinator[FirewallaRuntimeSnaps
             raise ConfigEntryAuthFailed(
                 "Firewalla local credentials were rejected"
             ) from err
+        except FirewallaLocalRuntimeNotReadyError as err:
+            rejection_since = get_runtime_rejection_since(self.hass, self._entry_id)
+            if rejection_since is None:
+                set_runtime_rejection_since(self.hass, self._entry_id, dt_util.utcnow())
+                LOGGER.warning(
+                    "Firewalla local runtime rejected the stored pairing "
+                    "credentials for host %s; reauthentication will be requested "
+                    "if the box does not accept them within %s minutes",
+                    self.client.host,
+                    _RUNTIME_REJECTION_REAUTH_AFTER_MINUTES,
+                )
+            elif dt_util.utcnow() - rejection_since >= _RUNTIME_REJECTION_REAUTH_AFTER:
+                LOGGER.warning(
+                    "Firewalla local runtime kept rejecting the stored pairing "
+                    "credentials for host %s for %s minutes; starting "
+                    "reauthentication",
+                    self.client.host,
+                    _RUNTIME_REJECTION_REAUTH_AFTER_MINUTES,
+                )
+                raise ConfigEntryAuthFailed(
+                    "Firewalla local runtime rejected the stored pairing credentials"
+                ) from err
+            raise UpdateFailed(f"Unable to fetch Firewalla Local data: {err}") from err
         except FirewallaApiError as err:
             if not self._unavailable_logged:
                 LOGGER.info("The Firewalla box is unavailable: %s", err)
                 self._unavailable_logged = True
             raise UpdateFailed(f"Unable to fetch Firewalla Local data: {err}") from err
+
+        if clear_runtime_rejection_since(self.hass, self._entry_id):
+            LOGGER.info(
+                "Firewalla local runtime accepted the stored pairing credentials "
+                "for host %s",
+                self.client.host,
+            )
 
         if self._unavailable_logged:
             LOGGER.info("The Firewalla box is back online")

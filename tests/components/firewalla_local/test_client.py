@@ -36,7 +36,7 @@ TEST_SYMMETRIC_KEY = "0123456789abcdef0123456789abcdef"
 
 @pytest.mark.asyncio
 async def test_local_runtime_412_raises_not_ready_error() -> None:
-    """Test HTTP 412 is treated as a temporary local pairing activation delay."""
+    """Test HTTP 412 raises the local pairing rejection error."""
     async with ClientSession() as session:
         client = FirewallaApiClient(
             session=session,
@@ -56,7 +56,7 @@ async def test_local_runtime_412_raises_not_ready_error() -> None:
             ),
             pytest.raises(
                 FirewallaLocalRuntimeNotReadyError,
-                match="has not accepted the new pairing yet",
+                match="did not accept the pairing credentials",
             ),
         ):
             await client.async_get_runtime_init_payload()

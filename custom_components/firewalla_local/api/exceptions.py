@@ -24,7 +24,7 @@ class FirewallaPairingTimeoutError(FirewallaProtocolError):
 
 
 class FirewallaLocalRuntimeNotReadyError(FirewallaProtocolError):
-    """Raise when the local runtime is not ready for newly paired credentials."""
+    """Raise when the local runtime does not accept the pairing credentials."""
 
 
 class FirewallaLocalPairingTimeoutError(FirewallaProtocolError):
