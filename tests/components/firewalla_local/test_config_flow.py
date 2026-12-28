@@ -1330,6 +1330,19 @@ async def test_options_flow_updates_selected_rule_ids(hass) -> None:
                         target_name=None,
                         applies_to=("KADEN's Devices (KADEN)",),
                     ),
+                    FirewallaPolicyRule(
+                        rule_id="813",
+                        action="block",
+                        target="TAG",
+                        target_type="mac",
+                        direction="bidirection",
+                        enabled=True,
+                        purpose=None,
+                        scope=("A0:9F:10:68:0D:3C",),
+                        tag_refs=(),
+                        target_name="Wopet [A0:9F:10:68:0D:3C]",
+                        dnsmasq_only=True,
+                    ),
                 ),
                 exception_rule_count=0,
             )
@@ -1354,6 +1367,7 @@ async def test_options_flow_updates_selected_rule_ids(hass) -> None:
             "for KADEN's Devices (KADEN) (enabled)"
         ),
         "743": "[743] block network VLAN10 CORE for KADEN's Devices (KADEN) (enabled)",
+        "813": "[813] block internet for Wopet [A0:9F:10:68:0D:3C] (enabled)",
     }
 
     result = await hass.config_entries.options.async_init(entry.entry_id)

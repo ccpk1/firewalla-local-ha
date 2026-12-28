@@ -69,7 +69,7 @@ Use terms consistently across code, documentation, diagnostics, and review.
 | Rule template | The persisted matching contract used to find the intended live rule even if the live rule ID changes |
 | Runtime snapshot | The coordinator-owned normalized in-memory view of the current Firewalla state |
 | Registry | The manager-owned indexed runtime structure derived from the raw Firewalla payload |
-| Scope metadata | Networks, devices, tags, targets, and related applicability data that describe a rule but are not standalone entities |
+| Scope metadata | Networks, hosts, tags, targets, and related applicability data that describe a rule but are not standalone entities |
 | Entity | A Home Assistant platform object only |
 | Device tracker | A Home Assistant `device_tracker` entity surface for one selected MAC-backed LAN host; never shorthand for the Firewalla box device or generic host inventory |
 | Unique ID | The stable Home Assistant registry identifier supplied by the integration |

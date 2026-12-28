@@ -615,6 +615,114 @@ async def test_get_runtime_snapshot_normalizes_policy_rules() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("raw_hosts", "raw_scope", "expected_target_name"),
+    [
+        pytest.param(
+            [{"mac": "A0:9F:10:68:0D:3C", "name": "Wopet"}],
+            ["A0:9F:10:68:0D:3C"],
+            "Wopet [A0:9F:10:68:0D:3C]",
+            id="known_host_shows_name_and_mac",
+        ),
+        pytest.param(
+            [],
+            ["A0:9F:10:68:0D:3C"],
+            "A0:9F:10:68:0D:3C",
+            id="unknown_host_falls_back_to_mac",
+        ),
+        pytest.param(
+            [{"mac": "A0:9F:10:68:0D:3C", "name": "a0:9f:10:68:0d:3c"}],
+            ["A0:9F:10:68:0D:3C"],
+            "A0:9F:10:68:0D:3C",
+            id="host_name_equal_to_mac_renders_mac_only",
+        ),
+        pytest.param(
+            [
+                {"mac": "A0:9F:10:68:0D:3C", "name": "Wopet"},
+                {"mac": "B0:38:29:C0:BA:39", "name": "Hub"},
+            ],
+            ["a0:9f:10:68:0d:3c", "B0:38:29:C0:BA:39"],
+            "Wopet [A0:9F:10:68:0D:3C], Hub [B0:38:29:C0:BA:39]",
+            id="multiple_hosts_and_lowercase_scope",
+        ),
+    ],
+)
+async def test_host_scoped_internet_block_rule_names_its_host(
+    raw_hosts: list[dict[str, str]],
+    raw_scope: list[str],
+    expected_target_name: str,
+) -> None:
+    """Test a TAG rule whose host scope lives in `scope` resolves a readable name."""
+    async with ClientSession() as session:
+        client = FirewallaApiClient(
+            session=session,
+            host="192.168.200.1",
+            gid="gid-123",
+            eid="eid-123",
+            aid="aid-123",
+            symmetric_key=TEST_SYMMETRIC_KEY,
+            device_name="Home Assistant",
+        )
+        snapshot = client.build_runtime_snapshot(
+            {
+                "hosts": raw_hosts,
+                "policyRules": [
+                    {
+                        "pid": "813",
+                        "action": "block",
+                        "target": "TAG",
+                        "type": "mac",
+                        "scope": raw_scope,
+                        "dnsmasq_only": True,
+                        "disabled": "0",
+                    }
+                ],
+            }
+        )
+
+    rule = snapshot.policy_rules[0]
+    assert rule.target_name == expected_target_name
+
+
+@pytest.mark.asyncio
+async def test_host_scoped_internet_block_keeps_host_scope_out_of_applies_to() -> None:
+    """Test host scope stays in `scope` rather than `applies_to`."""
+    async with ClientSession() as session:
+        client = FirewallaApiClient(
+            session=session,
+            host="192.168.200.1",
+            gid="gid-123",
+            eid="eid-123",
+            aid="aid-123",
+            symmetric_key=TEST_SYMMETRIC_KEY,
+            device_name="Home Assistant",
+        )
+        snapshot = client.build_runtime_snapshot(
+            {
+                "hosts": [{"mac": "A0:9F:10:68:0D:3C", "name": "Wopet"}],
+                "policyRules": [
+                    {
+                        "pid": "813",
+                        "action": "block",
+                        "target": "TAG",
+                        "type": "mac",
+                        "scope": ["A0:9F:10:68:0D:3C"],
+                        "dnsmasq_only": True,
+                        "disabled": "0",
+                    }
+                ],
+            }
+        )
+
+    rule = snapshot.policy_rules[0]
+    assert rule.is_tag_scoped is True
+    assert rule.scope == ("A0:9F:10:68:0D:3C",)
+    assert rule.tag_refs == ()
+    assert rule.applies_to == ()
+    assert rule.applies_to_kind == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("raw_flow", "expected_destination", "expected_kind"),
     [
         pytest.param(

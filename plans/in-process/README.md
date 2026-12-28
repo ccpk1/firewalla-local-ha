@@ -12,6 +12,9 @@ and rename the main plan to `INITIATIVE_NAME_COMPLETED.md`.
 
 ## Recent completions, newest first
 
+- *Host-Scoped Rule Label*, closed 2026-12-28 —
+  `plans/completed/FIREWALLA_LOCAL_HOST_SCOPED_RULE_LABEL_COMPLETED.md` (the plan,
+  all four phases complete; issue #75).
 - *Time and Derived State*, closed 2026-10-06 —
   `plans/completed/FIREWALLA_LOCAL_TIME_AND_DERIVED_STATE_COMPLETED.md` (the plan, all
   five phases complete) and

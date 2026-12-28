@@ -950,6 +950,7 @@ In practice:
 - user-managed persistent rules from the supported rule families (allow, block, disturb, QoS, and **route**) may appear in the options flow
 - Firewalla-managed or automatically generated rules are excluded
 - temporary or auto-expiring rule shapes are excluded from switch selection
+- a host-scoped Internet Block rule is listed as `block internet for <host> [<MAC>]` so you can pick the right host without matching bare rule numbers
 - if a previously selected rule later disappears, Home Assistant can still show
   enough context for you to remove the stale selection cleanly
 
@@ -1023,10 +1024,13 @@ Temporary rules:
   paused rule
 - are not treated as switch candidates by this integration
 
-The Firewalla app remains the normal place to create rules. Rules created by
-alarm block/unblock actions are ordinary policy rules, not a separate alarm
-control surface. Use the rule switches and services below to manage the
-resulting rules from Home Assistant.
+The Firewalla app remains the normal place to create rules. When you create a rule
+you intend to control from Home Assistant, choose **always block** (not one of
+the timed block options) and then pause it from the switch or rule service. The
+timed block options create temporary rules that expire and lose their rule id.
+Rules created by alarm block/unblock actions are ordinary policy rules, not a
+separate alarm control surface. Use the rule switches and services below to
+manage the resulting rules from Home Assistant.
 
 ## Services
 

@@ -783,3 +783,53 @@ def test_build_runtime_inventory_report_promotes_disturb_method() -> None:
         "'increaseLatency': 300}" in markdown
     )
     assert "  - duration: 36000" in markdown
+
+
+def test_runtime_inventory_names_host_scoped_internet_block_rule() -> None:
+    """Test a host-scoped Internet Block rule is named by host with no review gap."""
+    payload = {
+        "hosts": [{"mac": "A0:9F:10:68:0D:3C", "name": "Wopet"}],
+        "policyRules": [
+            {
+                "pid": "813",
+                "action": "block",
+                "target": "TAG",
+                "type": "mac",
+                "scope": ["A0:9F:10:68:0D:3C"],
+                "dnsmasq_only": True,
+            }
+        ],
+    }
+    rules = (
+        FirewallaPolicyRule(
+            rule_id="813",
+            action="block",
+            target="TAG",
+            target_type="mac",
+            direction="bidirection",
+            enabled=True,
+            purpose=None,
+            scope=("A0:9F:10:68:0D:3C",),
+            target_name="Wopet [A0:9F:10:68:0D:3C]",
+            dnsmasq_only=True,
+        ),
+    )
+
+    report = build_runtime_inventory_report(
+        payload,
+        rules,
+        hosts=(),
+        online_window_seconds=300,
+    )
+
+    record = report["rules"][0]
+    assert record["name"] == "block internet for Wopet [A0:9F:10:68:0D:3C]"
+    assert record["label"] == ("block internet for Wopet [A0:9F:10:68:0D:3C] (enabled)")
+    assert record["scope"] == ["A0:9F:10:68:0D:3C"]
+    assert record["applies_to"] == []
+    assert record["matching"] == {
+        "kind": "internet_scope",
+        "references_target_list": False,
+        "has_readable_target_name": True,
+    }
+    assert record["review_reasons"] == []
