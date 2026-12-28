@@ -54,7 +54,6 @@ _RAW_ASSET_UID_KEY: Final = "assetUID"
 _RAW_MAC_KEY: Final = "mac"
 _RAW_APS_KEY: Final = "aps"
 _RAW_WIFIS_KEY: Final = "wifis"
-_RAW_CHANNEL_UTILIZATION_KEY: Final = "channelUtilization"
 _RAW_HEALTHY_KEY: Final = "healthy"
 _RAW_HEALTHY_SINCE_KEY: Final = "healthySince"
 _RAW_CPU_KEY: Final = "cpu"
@@ -259,7 +258,6 @@ class FirewallaAccessPointLive:
     channel_by_band: dict[str, int] = field(default_factory=dict)
     width_by_band: dict[str, int] = field(default_factory=dict)
     tx_power_by_band: dict[str, int] = field(default_factory=dict)
-    utilization_by_band: dict[str, int] = field(default_factory=dict)
     temperature_by_band: dict[str, int] = field(default_factory=dict)
     healthy: str | None = None
     healthy_since: float | None = None
@@ -477,9 +475,7 @@ class FirewallaWirelessManager(FirewallaBaseManager):
 
     def get_ap_band_client_count(self, asset_id: str, band: str) -> int | None:
         """Return the staInfo client count for one AP and band."""
-        if self._has_sta_data and not self._sta_client_counts_by_ap:
-            return None
-        if asset_id not in self._access_points_live and not self._has_sta_data:
+        if not self._has_sta_data or not self._sta_client_counts_by_ap:
             return None
         band_counts = self._sta_band_client_counts_by_ap.get(asset_id)
         if band_counts is None:
@@ -488,7 +484,7 @@ class FirewallaWirelessManager(FirewallaBaseManager):
 
     def get_ssid_client_count(self, ssid_name: str) -> int | None:
         """Return the staInfo client count for one SSID name across all APs."""
-        if not self._access_points_live and not self._has_sta_data:
+        if not self._has_sta_data:
             return None
         return self._ssid_client_counts.get(ssid_name, 0)
 
@@ -711,18 +707,6 @@ class FirewallaWirelessManager(FirewallaBaseManager):
                     if (temp := _as_int(raw_radio.get(_RAW_TEMP_KEY))) is not None:
                         temperature_by_band[band] = temp
 
-            utilization_by_band: dict[str, int] = {}
-            raw_util = raw_live.get(_RAW_CHANNEL_UTILIZATION_KEY)
-            if isinstance(raw_util, dict):
-                for raw_band, raw_val in raw_util.items():
-                    band = _as_str(raw_band)
-                    if band is None or raw_val is None:
-                        continue
-                    present_bands.add(band)
-                    util = _as_int(raw_val)
-                    if util is not None and 0 <= util <= 100:
-                        utilization_by_band[band] = util
-
             healthy_since = _as_float(raw_live.get(_RAW_HEALTHY_SINCE_KEY))
             if healthy_since is not None and healthy_since <= 0:
                 healthy_since = None
@@ -759,7 +743,6 @@ class FirewallaWirelessManager(FirewallaBaseManager):
                 channel_by_band=channel_by_band,
                 width_by_band=width_by_band,
                 tx_power_by_band=tx_power_by_band,
-                utilization_by_band=utilization_by_band,
                 temperature_by_band=temperature_by_band,
                 healthy=_as_str(raw_live.get(_RAW_HEALTHY_KEY)),
                 healthy_since=healthy_since,

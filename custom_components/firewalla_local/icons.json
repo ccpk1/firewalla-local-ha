@@ -36,9 +36,6 @@
       "ap_clients_band": {
         "default": "mdi:account-multiple"
       },
-      "ap_channel_utilization": {
-        "default": "mdi:wifi-strength-outline"
-      },
       "ap_radio_temperature": {
         "default": "mdi:thermometer"
       },
@@ -61,10 +58,10 @@
         "default": "mdi:account-multiple"
       },
       "ssid_tx_bytes": {
-        "default": "mdi:upload"
+        "default": "mdi:swap-vertical"
       },
       "ssid_rx_bytes": {
-        "default": "mdi:download"
+        "default": "mdi:swap-vertical"
       }
     },
     "switch": {

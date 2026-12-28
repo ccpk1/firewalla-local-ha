@@ -68,7 +68,6 @@ from .const import (
     ENTITY_SUFFIX_SENSOR,
     MANUFACTURER,
     TRANS_KEY_ENTITY_SENSOR_ALARM_COUNT,
-    TRANS_KEY_ENTITY_SENSOR_AP_CHANNEL_UTILIZATION,
     TRANS_KEY_ENTITY_SENSOR_AP_CLIENTS,
     TRANS_KEY_ENTITY_SENSOR_AP_CLIENTS_BAND,
     TRANS_KEY_ENTITY_SENSOR_AP_CPU_USAGE,
@@ -87,7 +86,6 @@ from .const import (
     TRANS_KEY_ENTITY_SENSOR_WAN_SPEED_TEST_UPLOAD,
     TRANS_KEY_ENTITY_SENSOR_WATCHED_USER_TODAY_USAGE,
     TRANS_KEY_PURPOSE_ALARM_ACTIVITY,
-    TRANS_KEY_PURPOSE_AP_CHANNEL_UTILIZATION,
     TRANS_KEY_PURPOSE_AP_CLIENTS,
     TRANS_KEY_PURPOSE_AP_CPU_USAGE,
     TRANS_KEY_PURPOSE_AP_FREE_MEMORY,
@@ -172,9 +170,6 @@ async def async_setup_entry(
                 ap_entities.extend(
                     (
                         FirewallaAccessPointBandClientsSensor(entry, ap.asset_id, band),
-                        FirewallaAccessPointChannelUtilizationSensor(
-                            entry, ap.asset_id, band
-                        ),
                         FirewallaAccessPointRadioTemperatureSensor(
                             entry, ap.asset_id, band
                         ),
@@ -822,30 +817,6 @@ class _FirewallaAccessPointBandLiveSensor(
         """Return whether the AP, live data, and band are present."""
         live = self._ap_live
         return super().available and live is not None and self._band in live.bands
-
-
-class FirewallaAccessPointChannelUtilizationSensor(_FirewallaAccessPointBandLiveSensor):
-    """Expose channel utilization percentage for one AP7 band."""
-
-    _attr_native_unit_of_measurement = PERCENTAGE
-    _attr_state_class = SensorStateClass.MEASUREMENT
-
-    def __init__(self, entry: FirewallaConfigEntry, asset_id: str, band: str) -> None:
-        """Initialize one AP per-band channel utilization sensor."""
-        super().__init__(
-            entry,
-            asset_id,
-            band,
-            metric="channel_utilization",
-            translation_key=TRANS_KEY_ENTITY_SENSOR_AP_CHANNEL_UTILIZATION,
-            purpose_key=TRANS_KEY_PURPOSE_AP_CHANNEL_UTILIZATION,
-        )
-
-    @property
-    def native_value(self) -> int | None:
-        """Return the raw channel utilization percentage for this band."""
-        live = self._ap_live
-        return live.utilization_by_band.get(self._band) if live is not None else None
 
 
 class FirewallaAccessPointRadioTemperatureSensor(_FirewallaAccessPointBandLiveSensor):

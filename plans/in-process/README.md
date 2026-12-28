@@ -12,6 +12,11 @@ and rename the main plan to `INITIATIVE_NAME_COMPLETED.md`.
 
 ## Recent completions, newest first
 
+- *AP7 Live Data and 2.6.1 Fixes*, closed 2026-12-28 —
+  `plans/completed/FIREWALLA_LOCAL_AP7_LIVE_DATA_COMPLETED.md` (AP7 live radio,
+  health and client data for issue #73) and
+  `plans/completed/FIREWALLA_LOCAL_2_6_1_SWITCH_AND_DIAG_COMPLETED.md` (no AP
+  sensors on switches; distinct diagnostics redaction tokens).
 - *Host-Scoped Rule Label*, closed 2026-12-28 —
   `plans/completed/FIREWALLA_LOCAL_HOST_SCOPED_RULE_LABEL_COMPLETED.md` (the plan,
   all four phases complete; issue #75).

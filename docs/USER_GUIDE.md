@@ -832,8 +832,6 @@ Each AP device exposes:
 - **Clients `<band>`** sensors (disabled by default) — per-band client counts
   from `staInfo` for each radio band present on that AP (`2.4 GHz`, `5 GHz`,
   `6 GHz`)
-- **Channel utilization `<band>`** sensors — raw channel utilization percentage
-  (`%`) for each band present on that AP
 - **Diagnostic sensors** (enabled by default under the Diagnostic category):
   - **Radio temperature `<band>`** (°C) for each present band
   - **CPU usage** (%)
@@ -841,11 +839,6 @@ Each AP device exposes:
   - **Uptime** (boot timestamp rounded to the minute)
   - **Latency to Firewalla** (ms)
   - **Uplink speed** (Mbit/s of the active connected Ethernet port)
-
-> Note on **Channel utilization**: the sensor exposes the raw percentage
-> reported by the AP (`channelUtilization`) without inversion. Whether Firewalla
-> reports busy airtime or free airtime is not yet confirmed from the local
-> payload alone.
 
 The per-AP status attributes include:
 

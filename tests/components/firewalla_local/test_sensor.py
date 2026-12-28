@@ -1333,14 +1333,6 @@ async def test_ap_sensors_three_band_and_two_band_and_reconcile(
     assert clients.name == "Lab AP Clients"
     assert clients.state == "2"
 
-    util_6g = _state_for_unique_suffix(
-        hass, "sensor", "_ap_02:00:00:00:01:01_channel_utilization_6g_sensor"
-    )
-    assert util_6g.name == "Lab AP Channel utilization 6 GHz"
-    assert util_6g.state == "100"
-    assert util_6g.attributes["unit_of_measurement"] == PERCENTAGE
-    assert util_6g.attributes["state_class"] == "measurement"
-
     temp_2g = _state_for_unique_suffix(
         hass, "sensor", "_ap_02:00:00:00:01:01_radio_temperature_2g_sensor"
     )
@@ -1389,11 +1381,9 @@ async def test_ap_sensors_three_band_and_two_band_and_reconcile(
 
     # Categories & disabled-by-default check
     clients_entry = registry.async_get(clients.entity_id)
-    util_entry = registry.async_get(util_6g.entity_id)
     temp_entry = registry.async_get(temp_2g.entity_id)
     cpu_entry = registry.async_get(cpu.entity_id)
     assert clients_entry is not None and clients_entry.entity_category is None
-    assert util_entry is not None and util_entry.entity_category is None
     assert (
         temp_entry is not None
         and temp_entry.entity_category == EntityCategory.DIAGNOSTIC
@@ -1446,7 +1436,6 @@ async def test_ap_sensors_three_band_and_two_band_and_reconcile(
     )
     assert registry.async_get(clients.entity_id) is not None
     assert registry.async_get(cpu.entity_id) is not None
-    assert registry.async_get(util_6g.entity_id) is not None
     assert registry.async_get(band_clients_6g_entry.entity_id) is not None
     assert registry.async_get(office_clients.entity_id) is None
 

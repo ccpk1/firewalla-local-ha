@@ -1,7 +1,7 @@
 # 2.6.1: no AP sensors on switches; diagnostics keep distinct IDs
 
-Branch: `fix/2-6-1-switch-and-diag` on `asucrews/firewalla-local-ha`, from `main` (2.6.0, 76b1bf6).
-Fork only. Follows `FIREWALLA_LOCAL_AP7_LIVE_DATA_IN-PROCESS.md` (2.6.0). Tracking: fork issue #2.
+Branch: `ccpk1/issue73-ap7-live-data` on `ccpk1/firewalla-local-ha`, from `main`.
+Combined upstream import with `FIREWALLA_LOCAL_AP7_LIVE_DATA_COMPLETED.md`. Issue #73.
 
 ## Goal and scope
 
@@ -21,7 +21,7 @@ Firewalla switches, model `fwsw-B`):
    to an AP in a dump either. Pre-existing upstream behaviour, but it hides exactly the data needed to
    debug AP7 features.
 
-Out of scope: the switch "AP status" entity (keep as is), switch-specific features, upstream PR.
+Out of scope: the switch "AP status" entity (keep as is), switch-specific features.
 
 ## Decisions
 
@@ -59,8 +59,8 @@ Out of scope: the switch "AP status" entity (keep as is), switch-specific featur
 
 ## Verification
 
-- V1: `ruff check .`, `ruff format --check .`, `mypy custom_components/firewalla_local`
-  (venv `/tmp/claude-1000/fw-venv-314`), full `pytest tests/ -q` (venv `/tmp/claude-1000/fw-venv`).
+- V1: `python -m ruff check .`, `python -m ruff format --check .`,
+  `python -m mypy custom_components/firewalla_local`, full `pytest tests/ -q`.
   All pass, no failures (release tests included, after the version bump).
 - V2 tests (synthetic data only): AP + 2 switches (`fwap-F`, `fwsw-B`, `fwsw-B`) creates AP-only
   entities for the AP only; a model-less asset with live data gets them, without live data doesn't;
@@ -80,7 +80,8 @@ T2. Diagnostics redaction. `helpers/init_payload_redaction.py` (D4), `diagnostic
     call site needs a fresh token map per download, tests. One commit.
 T3. Version `2.6.1` in `custom_components/firewalla_local/manifest.json` and `pyproject.toml`. One commit.
 — CP1: T1–T3. Stop and report.
-T4 (coordinator, after CP1 approval): merge to `main`, tag `2.6.1`, build and attach the zip.
+T4 (coordinator, after CP1 approval): merge the grouped PR, tag `2.6.1`, publish the release
+    with `firewalla_local.zip`.
 
 ## Checkpoints
 
@@ -109,5 +110,7 @@ T4 (coordinator, after CP1 approval): merge to `main`, tag `2.6.1`, build and at
 - Follow-ups: IPs under sensitive keys stay plain `**REDACTED**` (others numbered); a model-less asset
   without live data at setup gets no AP-only entities until a reload; a MAC glued to letters/digits
   (`mac<MAC>`) is not redacted (same as 2.6.0).
+- Upstream preparation (2026-12-28): imported unchanged into the grouped #73 PR; no upstream
+  behaviour change beyond the planned fixes.
 
 ## Done

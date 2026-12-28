@@ -241,7 +241,6 @@ def test_parse_three_band_and_two_band_aps_with_tx_power_object_and_string() -> 
     assert live1.channel_by_band == {"2g": 1, "5g": 36, "6g": 5}
     assert live1.width_by_band == {"2g": 40, "5g": 80, "6g": 160}
     assert live1.tx_power_by_band == {"2g": 12, "5g": 16, "6g": 20}
-    assert live1.utilization_by_band == {"2g": 67, "5g": 77, "6g": 100}
     assert live1.temperature_by_band == {"2g": 42, "5g": 46, "6g": 49}
     assert live1.healthy == "Healthy"
     assert live1.healthy_since == 1700000100.0
@@ -494,7 +493,6 @@ def test_malformed_and_bool_values_return_none_without_raising() -> None:
     assert live.channel_by_band == {}
     assert live.width_by_band == {}
     assert live.tx_power_by_band == {}
-    assert live.utilization_by_band == {}
     assert live.temperature_by_band == {}
 
     assert manager.get_ssid_tx_bytes("TestNet") is None
@@ -633,3 +631,59 @@ def test_is_access_point_rules() -> None:
     assert ap_fwsw is not None and ap_fwsw.is_access_point(has_live=True) is False
     assert ap_none is not None and ap_none.is_access_point(has_live=True) is True
     assert ap_none is not None and ap_none.is_access_point(has_live=False) is False
+
+
+def test_client_counts_return_none_without_stainfo_even_when_ap_is_live() -> None:
+    """Test band and SSID client counts return None when staInfo is absent."""
+    manager = _make_manager()
+    payload: dict[str, object] = {
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "ap-1": {"model": "fwap-D", "sysConfig": {"name": "AP 1"}},
+                },
+                "profile": {
+                    "ssid-uuid-1": {"ssid": "TestNet", "band": "2.4g+5g"},
+                },
+            }
+        },
+        "assets": {
+            "ap-1": {
+                "wifis": {"wifi0": {"band": "5g", "temp": 42}},
+                "aps": {
+                    "ath0": {
+                        "ssid": "TestNet",
+                        "band": "5g",
+                        "txBytes": 100,
+                        "rxBytes": 200,
+                    }
+                },
+            }
+        },
+        "hosts": [
+            {"mac": "02:00:00:00:AA:01"},
+            {"mac": "02:00:00:00:AA:02", "staInfo": {}},
+        ],
+    }
+
+    manager.handle_refresh(payload)
+    assert manager.get_ap_band_client_count("ap-1", "5g") is None
+    assert manager.get_ap_band_client_count("ap-1", "2g") is None
+    assert manager.get_ssid_client_count("TestNet") is None
+    # AP total client_count rules (D14) remain unchanged.
+    ap1 = manager.get_access_point("ap-1")
+    assert ap1 is not None
+    assert ap1.client_count == 0
+
+    # Once any host carries staInfo, unused bands/SSIDs report 0.
+    payload["hosts"] = [
+        {
+            "mac": "02:00:00:00:AA:01",
+            "staInfo": {"assetUID": "ap-1", "band": "5g", "ssid": "TestNet"},
+        }
+    ]
+    manager.handle_refresh(payload)
+    assert manager.get_ap_band_client_count("ap-1", "5g") == 1
+    assert manager.get_ap_band_client_count("ap-1", "2g") == 0
+    assert manager.get_ssid_client_count("TestNet") == 1
+    assert manager.get_ssid_client_count("OtherNet") == 0

@@ -1085,20 +1085,6 @@
           }
         }
       },
-      "ap_channel_utilization": {
-        "name": "Channel utilization {band}",
-        "state_attributes": {
-          "integration": {
-            "name": "Integration"
-          },
-          "purpose": {
-            "name": "Purpose",
-            "state": {
-              "purpose_ap_channel_utilization": "Shows the channel utilization percentage reported by this access point radio"
-            }
-          }
-        }
-      },
       "ap_radio_temperature": {
         "name": "Radio temperature {band}",
         "state_attributes": {
