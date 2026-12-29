@@ -999,3 +999,26 @@ def test_topology_survives_switch_info_grace_with_non_mac_asset_id() -> None:
     attachment = manager.get_wired_attachment(_HOST_MAC)
     assert attachment is not None
     assert attachment.switch_asset_id is None
+
+
+def test_live_zero_padded_keys_canonicalize_before_dedup() -> None:
+    """Test live "01" wins over a later "1" on the canonical port."""
+    record = _switch_record()
+    assert isinstance(record["ports"], list)
+    record["ports"] = [
+        {"port": "01", "linkUp": True, "linkSpeed": 2500},
+        {"port": "1", "linkUp": False, "linkSpeed": 100},
+    ]
+    payload = _payload(switch_record=record)
+    assert isinstance(payload["networkConfig"], dict)
+    payload["networkConfig"]["apc"]["assets"][_SWITCH_MAC]["switchSysConfig"] = {
+        "portSettings": {"1": {"pvid": 10, "untagged": [10], "tagged": []}}
+    }
+    manager = _make_manager()
+    manager.handle_refresh(payload)
+
+    live = manager.get_switch_live(_SWITCH_MAC)
+    assert live is not None
+    assert set(live.ports) == {"1"}
+    assert live.ports["1"].link_up is True
+    assert live.ports["1"].link_speed_mbps == 2500

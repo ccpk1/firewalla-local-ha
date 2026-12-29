@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
@@ -316,13 +318,16 @@ async def async_setup_entry(
         ]
 
     ap_entities: list[BinarySensorEntity] = []
-    added_switch_status: set[str] = set()
+    added_status_anchors: set[str] = set()
     added_switch_health: set[str] = set()
     wireless_manager = entry.runtime_data.wireless_manager
     for ap in wireless_manager.get_access_points():
+        # Every asset registers exactly one ap_<asset>_system_status anchor:
+        # the AP status entity morphs to the switch presentation when its
+        # asset resolves to a switch, so a duplicate anchor is never added.
+        added_status_anchors.add(ap.asset_id)
         if wireless_manager.is_switch(ap.asset_id):
             ap_entities.append(FirewallaSwitchStatusBinarySensor(entry, ap.asset_id))
-            added_switch_status.add(ap.asset_id)
             if wireless_manager.get_switch_live(ap.asset_id) is not None:
                 ap_entities.append(
                     FirewallaSwitchHealthBinarySensor(entry, ap.asset_id)
@@ -340,13 +345,14 @@ async def async_setup_entry(
 
         Switch Health is never created before the first live match for its
         switch; the anchor is added as soon as its switch is configured.
+        Anchors registered for another presentation are never duplicated.
         """
         new_entities: list[BinarySensorEntity] = []
         for ap in wireless_manager.get_access_points():
             if not wireless_manager.is_switch(ap.asset_id):
                 continue
-            if ap.asset_id not in added_switch_status:
-                added_switch_status.add(ap.asset_id)
+            if ap.asset_id not in added_status_anchors:
+                added_status_anchors.add(ap.asset_id)
                 new_entities.append(
                     FirewallaSwitchStatusBinarySensor(entry, ap.asset_id)
                 )
@@ -694,10 +700,14 @@ class _FirewallaAccessPointBinarySensor(FirewallaEntity, BinarySensorEntity):
 
 
 class FirewallaAccessPointStatusBinarySensor(_FirewallaAccessPointBinarySensor):
-    """Expose one AP7 access-point system-status binary sensor surface."""
+    """Expose one AP7 access-point system-status binary sensor surface.
+
+    The anchor shares its unique ID with Switch Status: when the asset
+    later resolves to a switch, this entity morphs to the switch
+    presentation instead of a duplicate anchor being added.
+    """
 
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
-    _attr_translation_key = TRANS_KEY_ENTITY_BINARY_SENSOR_AP_STATUS
 
     def __init__(self, entry: FirewallaConfigEntry, asset_id: str) -> None:
         """Initialize one access-point status binary sensor."""
@@ -706,6 +716,13 @@ class FirewallaAccessPointStatusBinarySensor(_FirewallaAccessPointBinarySensor):
             object_id=f"ap_{asset_id}_system_status",
             suffix=ENTITY_SUFFIX_BINARY_SENSOR,
         )
+
+    @property
+    def translation_key(self) -> str | None:
+        """Return the switch key once the asset resolves to a switch."""
+        if self.wireless_manager.is_switch(self._asset_id):
+            return TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_STATUS
+        return TRANS_KEY_ENTITY_BINARY_SENSOR_AP_STATUS
 
     @property
     def _ap_status(self) -> FirewallaAccessPointStatus | None:
@@ -719,7 +736,13 @@ class FirewallaAccessPointStatusBinarySensor(_FirewallaAccessPointBinarySensor):
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
-        """Return stable access-point status and live telemetry attributes."""
+        """Return stable access-point status and live telemetry attributes.
+
+        When the asset resolves to a switch, publish the full Switch Status
+        presentation on this same anchor instead.
+        """
+        if self.wireless_manager.is_switch(self._asset_id):
+            return _build_switch_status_attributes(self, self._asset_id)
         ap_status = self._ap_status
         ap_live = self._ap_live
         last_firmware_update = (
@@ -929,6 +952,177 @@ def _switch_port_sort_key(name: str) -> tuple[int, int, str]:
         return (1, 0, name)
 
 
+def _build_switch_uplink_attributes(
+    uplink: FirewallaSwitchUplink | None, tracker: _TruncationTracker
+) -> dict[str, object]:
+    """Return the conditional uplink attributes, omitting absent fields."""
+    if uplink is None:
+        return {}
+    uplink_port = uplink.uplink_port
+    if isinstance(uplink_port, str):
+        uplink_port = tracker.bind(uplink_port)
+    upstream_port = uplink.upstream_port
+    if isinstance(upstream_port, str):
+        upstream_port = tracker.bind(upstream_port)
+    attributes: dict[str, object] = {}
+    if uplink_port is not None:
+        attributes[ATTR_SWITCH_UPLINK_PORT] = uplink_port
+    if uplink.upstream_type is not None:
+        attributes[ATTR_SWITCH_UPSTREAM_TYPE] = tracker.bind(uplink.upstream_type)
+    if uplink.upstream_mac is not None:
+        attributes[ATTR_SWITCH_UPSTREAM_MAC] = uplink.upstream_mac
+    if uplink.upstream_name is not None:
+        attributes[ATTR_SWITCH_UPSTREAM_NAME] = tracker.bind(uplink.upstream_name)
+    if upstream_port is not None:
+        attributes[ATTR_SWITCH_UPSTREAM_PORT] = upstream_port
+    return attributes
+
+
+def _build_switch_ports_attribute(
+    network_names: Mapping[str, str],
+    switch: FirewallaAccessPoint | None,
+    live: FirewallaSwitchLive | None,
+    tracker: _TruncationTracker,
+) -> dict[str, dict[str, str | int | list[int] | None]]:
+    """Return the merged switch port map keyed by port.
+
+    Configured and live keys union into one record per port: configured
+    records carry the VLAN fields with unknown link and speed, live-only
+    records omit the VLAN fields, and a down live link forces the speed
+    to null. Overlong port keys are skipped rather than shortened.
+    """
+    configured: dict[str, FirewallaSwitchPortSetting] = {}
+    if switch is not None:
+        for port_setting in switch.port_settings:
+            configured[str(port_setting.port)] = port_setting
+        if switch.ports_truncated:
+            tracker.skip()
+    live_ports: dict[str, FirewallaSwitchPortLive] = {}
+    if live is not None:
+        live_ports = live.ports
+        if live.ports_truncated:
+            tracker.skip()
+    if not configured and not live_ports:
+        return {}
+    ports: dict[str, dict[str, str | int | list[int] | None]] = {}
+    for port_key in sorted(
+        set(configured) | set(live_ports), key=_switch_port_sort_key
+    ):
+        if len(port_key.encode("utf-8")) > DISPLAY_TEXT_BOUND_BYTES:
+            tracker.skip()
+            continue
+        setting = configured.get(port_key)
+        live_port = live_ports.get(port_key)
+        if live_port is None:
+            network_name = (
+                network_names.get(setting.lan_uid)
+                if setting is not None and setting.lan_uid is not None
+                else None
+            )
+            ports[port_key] = {
+                "link": None,
+                "speed_mbps": None,
+                "pvid": setting.pvid if setting is not None else None,
+                "untagged": list(setting.untagged) if setting is not None else [],
+                "tagged": list(setting.tagged) if setting is not None else [],
+                "network": tracker.bind(network_name),
+            }
+            continue
+        if live_port.link_up is None:
+            link: str | None = None
+        else:
+            link = "up" if live_port.link_up else "down"
+        record: dict[str, str | int | list[int] | None] = {
+            "link": link,
+            "speed_mbps": (
+                live_port.link_speed_mbps if live_port.link_up is not False else None
+            ),
+        }
+        if setting is not None:
+            network_name = (
+                network_names.get(setting.lan_uid)
+                if setting.lan_uid is not None
+                else None
+            )
+            record["pvid"] = setting.pvid
+            record["untagged"] = list(setting.untagged)
+            record["tagged"] = list(setting.tagged)
+            record["network"] = tracker.bind(network_name)
+        ports[port_key] = record
+    return ports
+
+
+def _build_switch_status_attributes(
+    entity: FirewallaEntity, asset_id: str
+) -> dict[str, object]:
+    """Return switch configuration merged with live telemetry attributes."""
+    switch = entity.wireless_manager.get_access_point(asset_id)
+    live = entity.wireless_manager.get_switch_live(asset_id)
+    uplink = entity.wireless_manager.get_switch_uplink(asset_id)
+    tracker = _TruncationTracker()
+    attributes: dict[str, object] = {
+        **entity.build_state_attributes(TRANS_KEY_PURPOSE_SWITCH_STATUS),
+        ATTR_SWITCH_NAME: tracker.bind(switch.name if switch is not None else None),
+        ATTR_SWITCH_MODEL: tracker.bind(switch.model if switch is not None else None),
+        ATTR_SWITCH_FIRMWARE_VERSION: tracker.bind(
+            switch.firmware_version if switch is not None else None
+        ),
+        ATTR_SWITCH_IP_ADDRESS: (switch.ip_address if switch is not None else None),
+        ATTR_SWITCH_CPU_USAGE_PERCENT: (live.cpu_percent if live is not None else None),
+        ATTR_SWITCH_FREE_MEMORY_PERCENT: (
+            live.free_memory_percent if live is not None else None
+        ),
+        ATTR_SWITCH_UPTIME_SECONDS: (live.uptime_seconds if live is not None else None),
+        ATTR_SWITCH_AGENT_VERSION: tracker.bind(
+            live.agent_version if live is not None else None
+        ),
+        ATTR_SWITCH_LIVE_FIRMWARE_VERSION: tracker.bind(
+            live.firmware_version if live is not None else None
+        ),
+        ATTR_SWITCH_POE_BUDGET_UTIL: (
+            live.poe_budget_raw if live is not None else None
+        ),
+        **_build_switch_uplink_attributes(uplink, tracker),
+        ATTR_SWITCH_PORTS: _build_switch_ports_attribute(
+            entity.integration_manager.get_network_names_by_uuid(),
+            switch,
+            live,
+            tracker,
+        ),
+    }
+    # Optional settings lists shed first, then trailing new port records;
+    # if the budget still does not fit, the new live, uplink and scalar
+    # fields suppress as one atomic group so the purpose and integration
+    # markers stay intact. Original configured rows are never shed.
+    return apply_budget(
+        attributes,
+        (
+            cap_vlan_lists(ATTR_SWITCH_PORTS),
+            drop_trailing_records(ATTR_SWITCH_PORTS),
+            suppress_keys(
+                ATTR_SWITCH_NAME,
+                ATTR_SWITCH_MODEL,
+                ATTR_SWITCH_FIRMWARE_VERSION,
+                ATTR_SWITCH_IP_ADDRESS,
+                ATTR_SWITCH_CPU_USAGE_PERCENT,
+                ATTR_SWITCH_FREE_MEMORY_PERCENT,
+                ATTR_SWITCH_UPTIME_SECONDS,
+                ATTR_SWITCH_AGENT_VERSION,
+                ATTR_SWITCH_LIVE_FIRMWARE_VERSION,
+                ATTR_SWITCH_POE_BUDGET_UTIL,
+                ATTR_SWITCH_UPLINK_PORT,
+                ATTR_SWITCH_UPSTREAM_TYPE,
+                ATTR_SWITCH_UPSTREAM_MAC,
+                ATTR_SWITCH_UPSTREAM_NAME,
+                ATTR_SWITCH_UPSTREAM_PORT,
+                ATTR_SWITCH_PORTS,
+            ),
+        ),
+        marker_key=ATTR_DETAILS_TRUNCATED,
+        force_truncated=tracker.truncated,
+    )
+
+
 class _FirewallaSwitchBinarySensor(_FirewallaAccessPointBinarySensor):
     """Shared base for Firewalla switch binary sensors."""
 
@@ -970,177 +1164,7 @@ class FirewallaSwitchStatusBinarySensor(_FirewallaSwitchBinarySensor):
     @property
     def extra_state_attributes(self) -> dict[str, object]:
         """Return switch configuration merged with live telemetry attributes."""
-        switch = self._switch
-        live = self._switch_live
-        uplink = self.wireless_manager.get_switch_uplink(self._asset_id)
-        tracker = _TruncationTracker()
-        attributes: dict[str, object] = {
-            **self.build_state_attributes(TRANS_KEY_PURPOSE_SWITCH_STATUS),
-            ATTR_SWITCH_NAME: tracker.bind(switch.name if switch is not None else None),
-            ATTR_SWITCH_MODEL: tracker.bind(
-                switch.model if switch is not None else None
-            ),
-            ATTR_SWITCH_FIRMWARE_VERSION: tracker.bind(
-                switch.firmware_version if switch is not None else None
-            ),
-            ATTR_SWITCH_IP_ADDRESS: (switch.ip_address if switch is not None else None),
-            ATTR_SWITCH_CPU_USAGE_PERCENT: (
-                live.cpu_percent if live is not None else None
-            ),
-            ATTR_SWITCH_FREE_MEMORY_PERCENT: (
-                live.free_memory_percent if live is not None else None
-            ),
-            ATTR_SWITCH_UPTIME_SECONDS: (
-                live.uptime_seconds if live is not None else None
-            ),
-            ATTR_SWITCH_AGENT_VERSION: tracker.bind(
-                live.agent_version if live is not None else None
-            ),
-            ATTR_SWITCH_LIVE_FIRMWARE_VERSION: tracker.bind(
-                live.firmware_version if live is not None else None
-            ),
-            ATTR_SWITCH_POE_BUDGET_UTIL: (
-                live.poe_budget_raw if live is not None else None
-            ),
-            **self._build_switch_uplink_attributes(uplink, tracker),
-            ATTR_SWITCH_PORTS: self._build_switch_ports_attribute(
-                switch, live, tracker
-            ),
-        }
-        # Optional settings lists shed first, then trailing new port records;
-        # if the budget still does not fit, the new live, uplink and scalar
-        # fields suppress as one atomic group so the purpose and integration
-        # markers stay intact. Original configured rows are never shed.
-        return apply_budget(
-            attributes,
-            (
-                cap_vlan_lists(ATTR_SWITCH_PORTS),
-                drop_trailing_records(ATTR_SWITCH_PORTS),
-                suppress_keys(
-                    ATTR_SWITCH_NAME,
-                    ATTR_SWITCH_MODEL,
-                    ATTR_SWITCH_FIRMWARE_VERSION,
-                    ATTR_SWITCH_IP_ADDRESS,
-                    ATTR_SWITCH_CPU_USAGE_PERCENT,
-                    ATTR_SWITCH_FREE_MEMORY_PERCENT,
-                    ATTR_SWITCH_UPTIME_SECONDS,
-                    ATTR_SWITCH_AGENT_VERSION,
-                    ATTR_SWITCH_LIVE_FIRMWARE_VERSION,
-                    ATTR_SWITCH_POE_BUDGET_UTIL,
-                    ATTR_SWITCH_UPLINK_PORT,
-                    ATTR_SWITCH_UPSTREAM_TYPE,
-                    ATTR_SWITCH_UPSTREAM_MAC,
-                    ATTR_SWITCH_UPSTREAM_NAME,
-                    ATTR_SWITCH_UPSTREAM_PORT,
-                    ATTR_SWITCH_PORTS,
-                ),
-            ),
-            marker_key=ATTR_DETAILS_TRUNCATED,
-            force_truncated=tracker.truncated,
-        )
-
-    def _build_switch_uplink_attributes(
-        self,
-        uplink: FirewallaSwitchUplink | None,
-        tracker: _TruncationTracker,
-    ) -> dict[str, object]:
-        """Return the conditional uplink attributes, omitting absent fields."""
-        if uplink is None:
-            return {}
-        uplink_port = uplink.uplink_port
-        if isinstance(uplink_port, str):
-            uplink_port = tracker.bind(uplink_port)
-        upstream_port = uplink.upstream_port
-        if isinstance(upstream_port, str):
-            upstream_port = tracker.bind(upstream_port)
-        attributes: dict[str, object] = {}
-        if uplink_port is not None:
-            attributes[ATTR_SWITCH_UPLINK_PORT] = uplink_port
-        if uplink.upstream_type is not None:
-            attributes[ATTR_SWITCH_UPSTREAM_TYPE] = tracker.bind(uplink.upstream_type)
-        if uplink.upstream_mac is not None:
-            attributes[ATTR_SWITCH_UPSTREAM_MAC] = uplink.upstream_mac
-        if uplink.upstream_name is not None:
-            attributes[ATTR_SWITCH_UPSTREAM_NAME] = tracker.bind(uplink.upstream_name)
-        if upstream_port is not None:
-            attributes[ATTR_SWITCH_UPSTREAM_PORT] = upstream_port
-        return attributes
-
-    def _build_switch_ports_attribute(
-        self,
-        switch: FirewallaAccessPoint | None,
-        live: FirewallaSwitchLive | None,
-        tracker: _TruncationTracker,
-    ) -> dict[str, dict[str, str | int | list[int] | None]]:
-        """Return the merged switch port map keyed by port.
-
-        Configured and live keys union into one record per port: configured
-        records carry the VLAN fields with unknown link and speed, live-only
-        records omit the VLAN fields, and a down live link forces the speed
-        to null. Overlong port keys are skipped rather than shortened.
-        """
-        configured: dict[str, FirewallaSwitchPortSetting] = {}
-        if switch is not None:
-            for port_setting in switch.port_settings:
-                configured[str(port_setting.port)] = port_setting
-            if switch.ports_truncated:
-                tracker.skip()
-        live_ports: dict[str, FirewallaSwitchPortLive] = {}
-        if live is not None:
-            live_ports = live.ports
-            if live.ports_truncated:
-                tracker.skip()
-        if not configured and not live_ports:
-            return {}
-        network_names = self.integration_manager.get_network_names_by_uuid()
-        ports: dict[str, dict[str, str | int | list[int] | None]] = {}
-        for port_key in sorted(
-            set(configured) | set(live_ports), key=_switch_port_sort_key
-        ):
-            if len(port_key.encode("utf-8")) > DISPLAY_TEXT_BOUND_BYTES:
-                tracker.skip()
-                continue
-            setting = configured.get(port_key)
-            live_port = live_ports.get(port_key)
-            if live_port is None:
-                network_name = (
-                    network_names.get(setting.lan_uid)
-                    if setting is not None and setting.lan_uid is not None
-                    else None
-                )
-                ports[port_key] = {
-                    "link": None,
-                    "speed_mbps": None,
-                    "pvid": setting.pvid if setting is not None else None,
-                    "untagged": list(setting.untagged) if setting is not None else [],
-                    "tagged": list(setting.tagged) if setting is not None else [],
-                    "network": tracker.bind(network_name),
-                }
-                continue
-            if live_port.link_up is None:
-                link: str | None = None
-            else:
-                link = "up" if live_port.link_up else "down"
-            record: dict[str, str | int | list[int] | None] = {
-                "link": link,
-                "speed_mbps": (
-                    live_port.link_speed_mbps
-                    if live_port.link_up is not False
-                    else None
-                ),
-            }
-            if setting is not None:
-                network_name = (
-                    network_names.get(setting.lan_uid)
-                    if setting.lan_uid is not None
-                    else None
-                )
-                record["pvid"] = setting.pvid
-                record["untagged"] = list(setting.untagged)
-                record["tagged"] = list(setting.tagged)
-                record["network"] = tracker.bind(network_name)
-            ports[port_key] = record
-        return ports
+        return _build_switch_status_attributes(self, self._asset_id)
 
 
 class FirewallaSwitchHealthBinarySensor(_FirewallaSwitchBinarySensor):

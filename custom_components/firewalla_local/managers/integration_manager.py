@@ -2782,7 +2782,15 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         # (tracked-client, AP) must explicitly skip the others to avoid
         # cross-family removal. If a new device family is added, both
         # prune loops (here and in async_reconcile_tracked_client_devices)
-        # must be updated to skip it.
+        # must be updated to skip it. Without a confirmed APC asset
+        # inventory nothing is pruned: an absent asset may be a degraded
+        # payload rather than a retirement.
+        wireless_manager = self.coordinator.wireless_manager
+        if (
+            wireless_manager is None
+            or not wireless_manager.has_authoritative_apc_assets
+        ):
+            return
         for device in dr.async_entries_for_config_entry(
             device_registry, self.entry.entry_id
         ):
@@ -2930,30 +2938,39 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         ):
             if entity_entry.platform != DOMAIN:
                 continue
-            if "_ap_" not in entity_entry.unique_id:
+            if not entity_entry.unique_id.startswith(f"{self.entry.entry_id}_ap_"):
                 continue
             if entity_entry.unique_id in expected_unique_ids:
                 continue
 
             entity_registry.async_remove(entity_entry.entity_id)
 
-    async def async_reconcile_switch_health_entities(
-        self, asset_ids: tuple[str, ...]
-    ) -> None:
+    async def async_reconcile_switch_health_entities(self) -> None:
         """Retain Switch Health entities for configured switches; prune retired.
 
-        A registered Switch Health survives while its switch stays configured,
-        even without live data; only a switch that no longer exists loses its
-        health entity. The scope stays tight to this entry's switch health
-        rows so rule and SSID switches are never touched.
+        Pruning runs only against a confirmed inventory: without authoritative
+        APC assets nothing is deleted. A registered Switch Health survives
+        while its switch stays configured, even with a missing model or
+        without live data; only an asset confirmed absent from an
+        authoritative inventory, or confirmed to be a non-switch AP model,
+        loses its health entity. The scope stays tight to this entry's
+        switch health rows so rule and SSID switches are never touched.
         """
+        wireless_manager = self.coordinator.wireless_manager
+        if (
+            wireless_manager is None
+            or not wireless_manager.has_authoritative_apc_assets
+        ):
+            return
         entity_registry = er.async_get(self.coordinator.hass)
+        access_points = {ap.asset_id: ap for ap in wireless_manager.get_access_points()}
         expected_unique_ids = {
             self.build_entity_unique_id(
                 object_id=f"switch_{asset_id}_health",
                 suffix=ENTITY_SUFFIX_BINARY_SENSOR,
             )
-            for asset_id in asset_ids
+            for asset_id, ap in access_points.items()
+            if wireless_manager.is_switch(asset_id) or ap.model is None
         }
 
         for entity_entry in er.async_entries_for_config_entry(
@@ -2973,8 +2990,19 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 continue
             if entity_entry.unique_id in expected_unique_ids:
                 continue
-
-            entity_registry.async_remove(entity_entry.entity_id)
+            asset_id = entity_entry.unique_id[
+                len(f"{self.entry.entry_id}_switch_") : -len(
+                    f"_health_{ENTITY_SUFFIX_BINARY_SENSOR}"
+                )
+            ]
+            if asset_id not in access_points:
+                # Confirmed absent from an authoritative inventory.
+                entity_registry.async_remove(entity_entry.entity_id)
+                continue
+            model = access_points[asset_id].model
+            if isinstance(model, str) and model.lower().startswith("fwap"):
+                # Confirmed to be a non-switch AP model.
+                entity_registry.async_remove(entity_entry.entity_id)
 
     async def async_reconcile_ssid_entities(
         self, profile_uuids: tuple[str, ...]
@@ -3001,7 +3029,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         ):
             if entity_entry.platform != DOMAIN:
                 continue
-            if "_ssid_" not in entity_entry.unique_id:
+            if not entity_entry.unique_id.startswith(f"{self.entry.entry_id}_ssid_"):
                 continue
             if entity_entry.unique_id in expected_unique_ids:
                 continue
@@ -3032,7 +3060,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 continue
             if not entity_entry.unique_id.endswith(f"_{ENTITY_SUFFIX_BINARY_SENSOR}"):
                 continue
-            if "_network_" not in entity_entry.unique_id:
+            if not entity_entry.unique_id.startswith(f"{self.entry.entry_id}_network_"):
                 continue
             if entity_entry.unique_id in expected_unique_ids:
                 continue

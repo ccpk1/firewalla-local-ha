@@ -8,21 +8,26 @@ retired.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.firewalla_local.const import (
+    ATTR_PURPOSE,
     ATTR_SWITCH_AGENT_VERSION,
     ATTR_SWITCH_CPU_USAGE_PERCENT,
     ATTR_SWITCH_FREE_MEMORY_PERCENT,
     ATTR_SWITCH_HEALTH,
     ATTR_SWITCH_LIVE_FIRMWARE_VERSION,
+    ATTR_SWITCH_MODEL,
     ATTR_SWITCH_POE_BUDGET_UTIL,
+    ATTR_SWITCH_PORTS,
     ATTR_SWITCH_UPLINK_PORT,
     ATTR_SWITCH_UPSTREAM_MAC,
     ATTR_SWITCH_UPSTREAM_NAME,
@@ -37,6 +42,8 @@ from custom_components.firewalla_local.const import (
     CONF_SYMMETRIC_KEY,
     DOMAIN,
     ENTITY_SUFFIX_BINARY_SENSOR,
+    TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_STATUS,
+    TRANS_KEY_PURPOSE_SWITCH_STATUS,
 )
 from custom_components.firewalla_local.models import (
     FirewallaApplianceIdentityInput,
@@ -641,9 +648,13 @@ async def test_switch_health_pruning_scope(hass: HomeAssistant) -> None:
             config_entry=entry,
         )
 
-    # Retiring every switch removes the stale health row but keeps the
+    # Retiring the switch removes the stale health row but keeps the
     # rule and SSID switch rows, which live under another domain.
-    await manager.async_reconcile_switch_health_entities(())
+    retired_payload = _payload(include_switch_info=False)
+    assert isinstance(retired_payload["networkConfig"], dict)
+    del retired_payload["networkConfig"]["apc"]["assets"][_SWITCH_MAC]
+    entry.runtime_data.wireless_manager.handle_refresh(retired_payload)
+    await manager.async_reconcile_switch_health_entities()
     assert (
         registry.async_get_entity_id("binary_sensor", DOMAIN, retired_unique_id) is None
     )
@@ -657,13 +668,16 @@ async def test_switch_health_pruning_scope(hass: HomeAssistant) -> None:
     )
 
     # A configured switch keeps its registered health without live data.
+    entry.runtime_data.wireless_manager.handle_refresh(
+        _payload(include_switch_info=False)
+    )
     registry.async_get_or_create(
         "binary_sensor",
         DOMAIN,
         _health_unique_id(entry, _SWITCH_MAC),
         config_entry=entry,
     )
-    await manager.async_reconcile_switch_health_entities((_SWITCH_MAC,))
+    await manager.async_reconcile_switch_health_entities()
     assert (
         registry.async_get_entity_id(
             "binary_sensor", DOMAIN, _health_unique_id(entry, _SWITCH_MAC)
@@ -690,3 +704,247 @@ async def test_switch_status_overlong_live_port_key_marks(
     assert status_state is not None
     assert status_state.attributes["details_truncated"] is True
     assert "9" * 129 not in status_state.attributes["ports"]
+
+
+async def _reload_entry(
+    hass: HomeAssistant, entry: MockConfigEntry, payload: dict[str, object]
+) -> None:
+    """Reload one entry with a patched init payload."""
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot(),
+        ),
+    ):
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_switch_health_survives_missing_apc_assets(
+    hass: HomeAssistant,
+) -> None:
+    """Test a reload without APC assets keeps the registered Switch Health."""
+    entry = await _setup_entry(hass, _payload())
+    manager = entry.runtime_data.integration_manager
+
+    missing_assets: dict[str, Any] = {"policyRules": [], "assets": {}}
+    entry.runtime_data.wireless_manager.handle_refresh(missing_assets)
+    assert entry.runtime_data.wireless_manager.has_authoritative_apc_assets is False
+    await manager.async_reconcile_switch_health_entities()
+
+    registry = er.async_get(hass)
+    assert (
+        registry.async_get_entity_id(
+            "binary_sensor", DOMAIN, _health_unique_id(entry, _SWITCH_MAC)
+        )
+        is not None
+    )
+
+    await _reload_entry(hass, entry, missing_assets)
+    assert (
+        registry.async_get_entity_id(
+            "binary_sensor", DOMAIN, _health_unique_id(entry, _SWITCH_MAC)
+        )
+        is not None
+    )
+
+
+async def test_switch_health_survives_missing_model(
+    hass: HomeAssistant,
+) -> None:
+    """Test a configured switch without a model keeps its Switch Health."""
+    entry = await _setup_entry(hass, _payload())
+
+    unmodeled = _payload(include_switch_info=False)
+    assert isinstance(unmodeled["networkConfig"], dict)
+    del unmodeled["networkConfig"]["apc"]["assets"][_SWITCH_MAC]["model"]
+    await _reload_entry(hass, entry, unmodeled)
+
+    registry = er.async_get(hass)
+    assert (
+        registry.async_get_entity_id(
+            "binary_sensor", DOMAIN, _health_unique_id(entry, _SWITCH_MAC)
+        )
+        is not None
+    )
+
+
+async def test_switch_health_pruned_when_switch_retired(
+    hass: HomeAssistant,
+) -> None:
+    """Test a confirmed-removed switch loses its Switch Health on reload."""
+    entry = await _setup_entry(hass, _payload())
+
+    retired = _payload(include_switch_info=False)
+    assert isinstance(retired["networkConfig"], dict)
+    del retired["networkConfig"]["apc"]["assets"][_SWITCH_MAC]
+    await _reload_entry(hass, entry, retired)
+
+    registry = er.async_get(hass)
+    assert (
+        registry.async_get_entity_id(
+            "binary_sensor", DOMAIN, _health_unique_id(entry, _SWITCH_MAC)
+        )
+        is None
+    )
+
+
+async def test_rack_prefixed_switches_keep_health(hass: HomeAssistant) -> None:
+    """Test reconcilers never match switch health rows by substring."""
+    asset_ids = ("rack_ap_1", "rack_ssid_1", "rack_network_1")
+    assets: dict[str, Any] = {}
+    for asset_id in asset_ids:
+        assets[asset_id] = {
+            "model": "fwsw-B",
+            "sysConfig": {"name": f"Rack {asset_id}"},
+        }
+    payload = _payload(include_switch_info=False)
+    assert isinstance(payload["networkConfig"], dict)
+    payload["networkConfig"]["apc"]["assets"] = assets
+    entry = await _setup_entry(hass, payload)
+
+    registry = er.async_get(hass)
+    for asset_id in asset_ids:
+        registry.async_get_or_create(
+            "binary_sensor",
+            DOMAIN,
+            _health_unique_id(entry, asset_id),
+            config_entry=entry,
+        )
+    await _reload_entry(hass, entry, payload)
+
+    for asset_id in asset_ids:
+        assert (
+            registry.async_get_entity_id(
+                "binary_sensor", DOMAIN, _health_unique_id(entry, asset_id)
+            )
+            is not None
+        )
+
+
+async def test_ap_anchor_morphs_to_switch(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test an unknown-model anchor morphs instead of duplicating."""
+    payload = _payload(include_switch_info=False)
+    assert isinstance(payload["networkConfig"], dict)
+    morph_assets = payload["networkConfig"]["apc"]["assets"]
+    morph_assets["asset-morph-1"] = {"sysConfig": {"name": "Morph Switch"}}
+    entry = await _setup_entry(hass, payload)
+
+    registry = er.async_get(hass)
+    anchor_id = registry.async_get_entity_id(
+        "binary_sensor", DOMAIN, _status_unique_id(entry, "asset-morph-1")
+    )
+    assert anchor_id is not None
+    plain = hass.states.get(anchor_id)
+    assert plain is not None
+    assert plain.attributes[ATTR_PURPOSE] == "purpose_ap_status"
+
+    morphed = _payload(include_switch_info=False)
+    assert isinstance(morphed["networkConfig"], dict)
+    morphed["networkConfig"]["apc"]["assets"]["asset-morph-1"] = {
+        "model": "fwsw-B",
+        "sysConfig": {"name": "Morph Switch"},
+        "switchSysConfig": {
+            "portSettings": {
+                "1": {"pvid": 10, "untagged": [10], "tagged": []},
+            }
+        },
+    }
+    morphed["switchInfo"] = {
+        "info": {
+            "asset-morph-1": {
+                "mac": "02:00:00:00:07:01",
+                "healthy": "Healthy",
+                "version": "1.12.0",
+                "sysUptime": 3600,
+                "systemStatus": {
+                    "firmwareVersion": "1.12.0",
+                    "cpuUtil": _cpu_util(),
+                    "memUtil": {"total": 512, "used": 256, "free": 256},
+                },
+                "ports": [{"port": "1", "linkUp": True, "linkSpeed": 1000}],
+            }
+        },
+        "errors": [],
+    }
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=morphed),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot(),
+        ),
+    ):
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+    duplicates = [
+        record
+        for record in caplog.records
+        if record.levelno >= logging.ERROR
+        and (
+            "already used by" in record.getMessage()
+            or "already exists" in record.getMessage()
+        )
+    ]
+    assert duplicates == []
+
+    entities = hass.data["domain_entities"]["binary_sensor"]
+    assert anchor_id in entities
+    anchor = entities[anchor_id]
+    assert anchor.translation_key == TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_STATUS
+
+    morphed_state = hass.states.get(anchor_id)
+    assert morphed_state is not None
+    attributes = morphed_state.attributes
+    assert attributes[ATTR_PURPOSE] == TRANS_KEY_PURPOSE_SWITCH_STATUS
+    assert attributes[ATTR_SWITCH_MODEL] == "fwsw-B"
+    assert attributes[ATTR_SWITCH_CPU_USAGE_PERCENT] == 19.0
+    assert attributes[ATTR_SWITCH_PORTS]["1"]["link"] == "up"
+    assert attributes[ATTR_SWITCH_PORTS]["1"]["pvid"] == 10
+
+    # Switch Health arrives on the same refresh without a duplicate anchor.
+    health_id = registry.async_get_entity_id(
+        "binary_sensor", DOMAIN, _health_unique_id(entry, "asset-morph-1")
+    )
+    assert health_id is not None
+    assert hass.states.get(health_id) is not None
+
+
+async def test_switch_status_canonicalizes_zero_padded_live_ports(
+    hass: HomeAssistant,
+) -> None:
+    """Test live "01" joins configured port "1" instead of doubling it."""
+    record = _switch_live_record()
+    assert isinstance(record["ports"], list)
+    record["ports"] = [
+        {"port": "01", "linkUp": True, "linkSpeed": 2500},
+        {"port": "1", "linkUp": False, "linkSpeed": 100},
+    ]
+    entry = await _setup_entry(hass, _payload(switch_record=record))
+
+    registry = er.async_get(hass)
+    status_id = registry.async_get_entity_id(
+        "binary_sensor", DOMAIN, _status_unique_id(entry, _SWITCH_MAC)
+    )
+    assert status_id is not None
+    status_state = hass.states.get(status_id)
+    assert status_state is not None
+    ports = status_state.attributes["ports"]
+
+    # The first valid live record wins: "01" up joins the configured VLANs.
+    assert set(ports) == {str(port) for port in range(1, 11)}
+    assert ports["1"]["link"] == "up"
+    assert ports["1"]["speed_mbps"] == 2500
+    assert ports["1"]["pvid"] == 10
+    assert ports["1"]["network"] == "Office LAN"

@@ -528,7 +528,7 @@
             "name": "Free memory"
           },
           "uptime_seconds": {
-            "name": "Uptime (epoch)"
+            "name": "Uptime seconds"
           },
           "switch_agent_version": {
             "name": "Switch agent version"

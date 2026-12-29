@@ -159,13 +159,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: FirewallaConfigEntry) ->
     await integration_manager.async_reconcile_ap_entities(
         tuple(ap.asset_id for ap in wireless_manager.get_access_points())
     )
-    await integration_manager.async_reconcile_switch_health_entities(
-        tuple(
-            ap.asset_id
-            for ap in wireless_manager.get_access_points()
-            if wireless_manager.is_switch(ap.asset_id)
-        )
-    )
+    await integration_manager.async_reconcile_switch_health_entities()
     integration_manager.async_reconcile_ap_devices(wireless_manager.get_access_points())
     integration_manager.async_reconcile_tracked_client_devices(
         host_manager.configured_device_tracker_macs,

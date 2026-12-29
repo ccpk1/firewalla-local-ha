@@ -599,10 +599,12 @@ class FirewallaWirelessManager(FirewallaBaseManager):
         self._missing_switch_polls: int = 0
         self._prev_switch_cpu_counters: dict[str, tuple[float, ...]] = {}
         self._last_switch_cpu_percent: dict[str, float] = {}
+        self._has_authoritative_apc_assets: bool = False
 
     def handle_refresh(self, payload: Mapping[str, object]) -> None:
         """Store the latest raw init payload for wireless reads."""
         self._last_payload = dict(payload)
+        self._has_authoritative_apc_assets = self._has_apc_asset_inventory(payload)
         self._update_topology_tree(payload)
         self._access_points = self._parse_base_access_points()
         self._global_sys_config = self._parse_global_sys_config()
@@ -617,6 +619,27 @@ class FirewallaWirelessManager(FirewallaBaseManager):
             self._wired_attachments_by_mac,
             self._switch_uplinks_by_asset_id,
         ) = self._parse_wired_topology()
+
+    @property
+    def has_authoritative_apc_assets(self) -> bool:
+        """Return whether the last refresh carried a usable APC asset map.
+
+        Pruning must only run against a confirmed inventory: a payload whose
+        ``networkConfig.apc.assets`` is missing or malformed says nothing
+        about retired assets, so reconcilers skip destructive deletes.
+        """
+        return self._has_authoritative_apc_assets
+
+    @staticmethod
+    def _has_apc_asset_inventory(payload: Mapping[str, object]) -> bool:
+        """Return True only when apc.assets is present as a mapping."""
+        raw_network_config = payload.get(_RAW_NETWORK_CONFIG_KEY)
+        if not isinstance(raw_network_config, dict):
+            return False
+        raw_apc = raw_network_config.get(_RAW_APC_KEY)
+        if not isinstance(raw_apc, dict):
+            return False
+        return isinstance(raw_apc.get(_RAW_ASSETS_KEY), dict)
 
     def _update_topology_tree(self, payload: Mapping[str, object]) -> None:
         """Keep the last good topology tree through up to two failed polls."""
@@ -1505,14 +1528,20 @@ class FirewallaWirelessManager(FirewallaBaseManager):
                 port: str | None = str(raw_number)
             else:
                 port = _as_str(raw_number)
-            if port is None or port in ports:
+            if port is None:
                 continue
             if port.isascii() and port.isdigit():
                 if len(port) > 10:
                     truncated = True
                     continue
+                # Canonicalize digit keys before dedup, matching the
+                # configured parser: "01" and "1" are the same port, and the
+                # first valid live record wins.
+                port = str(int(port))
             elif len(port.encode("utf-8")) > DISPLAY_TEXT_BOUND_BYTES:
                 truncated = True
+                continue
+            if port in ports:
                 continue
             speed = normalized_integral_int(raw_port.get(_RAW_LINK_SPEED_KEY))
             ports[port] = FirewallaSwitchPortLive(
