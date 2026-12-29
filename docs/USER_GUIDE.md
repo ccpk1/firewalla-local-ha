@@ -600,11 +600,39 @@ The system-status entity exposes stable attributes such as:
 - current WAN usage summary
 - total, online, and offline host counts
 - CPU, memory, and disk summary values
-- `ports` with per-port link state, speed (Mbps), and MAC address
+- `ports` with per-port `link`, `speed_mbps`, `mac`, `duplex`, `link_drops`, and `errors` (and Gold port MAC connections on the primary device on single-entry Core)
+- `booted_at` / `booted_at_timestamp` and `fan_speed_rpm` (nonnegative integer when present)
+- `current_wan_usage` keyed by WAN label with `download_bytes`, `upload_bytes`, `total_bytes`, and optional `data_plan` (`total_bytes`, `reset_day`, `used_percent`)
+- `new_hosts_24h` and `new_hosts_7d` (`{count, window_seconds, hosts}`) sharing `activity_reference_at`
+- controller settings (`stp_enabled`, `stp_protocol`, `storm_control`, `flow_control`, `lldp_enabled`, `wifi_auto_steer`, `wifi_auto_optimize`, `wifi_dfs_channels`)
+- system settings (`doh_servers`, `doh_kill_switch`, `safe_search`, `remote_support`, `release_type`, `auto_upgrade`)
 - `bluetooth_mac` for the box's Bluetooth radio
 - `timezone` for the box's configured time zone
 - `runtime_data_updated_at` showing when the current runtime snapshot was last
   refreshed successfully
+
+#### Template examples (attributes-first parity)
+
+```jinja
+{# Read Gold port eth0 link and error count from System Status #}
+{% set ports = state_attr('binary_sensor.firewalla_system_status', 'ports') or {} %}
+{{ ports.get('eth0', {}).get('link') }} ({{ ports.get('eth0', {}).get('errors') }} errors)
+
+{# Read WAN data plan usage percentage #}
+{% set wan = state_attr('binary_sensor.firewalla_system_status', 'current_wan_usage') or {} %}
+{{ (wan.get('WAN1', {}).get('data_plan') or {}).get('used_percent') }}%
+
+{# Read Switch Status port 1 VLANs and PoE budget (raw unitless number) #}
+{% set sw_ports = state_attr('binary_sensor.switch_entity_id', 'ports') or {} %}
+{{ sw_ports.get('1', {}).get('speed_mbps') }} Mbps, PoE: {{ state_attr('binary_sensor.switch_entity_id', 'poe_budget_util') }}
+
+{# Read Alarm Active security summaries #}
+{{ (state_attr('binary_sensor.firewalla_alarm_active', 'weak_passwords') or {}).get('count', 0) }} weak-password hosts
+```
+
+#### Attribute byte budget and truncation
+
+Every status anchor enforces a **12,288-byte** UTF-8 compact-JSON integration attribute budget (keeping full Home Assistant state below **16,384 bytes** for the recorder). When a large map or list exceeds the budget or per-list cap (e.g. 20 hosts/mappings/categories, 5 inbound regions, 128-byte display labels), trailing optional details are shed deterministically and `details_truncated: true` is set while preserving totals and entity identity.
 
 Use this entity when you want a quick appliance-health view plus a stable set
 of status attributes for automations or dashboards.
@@ -841,11 +869,25 @@ The per-AP status attributes include:
   total)
 - per-band `radio_temperature_2g` / `radio_temperature_5g` /
   `radio_temperature_6g` (°C)
-- `cpu_usage_percent`, `free_memory_percent`, `latency_ms`,
-  `uplink_speed_mbps`, and `booted_at` / `booted_at_timestamp`
+- `cpu_usage_percent`, `free_memory_percent`, `free_storage_percent`,
+  `active_connections`, `load_1m`, `load_5m`, `load_15m`, `latency_ms`,
+  `uplink_speed_mbps`, `uplink_mac`, and `booted_at` / `booted_at_timestamp`
+- `ports` keyed by interface (`link`, `link_state`, `speed_mbps`,
+  `transmitted_bytes`, `received_bytes`)
+- `last_firmware_update_at` / `_timestamp` and `last_config_applied_at` / `_timestamp`
 - `firmware_version`, `backhaul_state`
 - mesh upstream metrics (`upstream_rssi`, `upstream_rx_rate`,
   `upstream_tx_rate`; empty lists when wired)
+
+> Note: `channel_utilization_<band>` is deliberately deferred until busy-versus-free semantics are confirmed.
+
+### Switch monitoring
+
+Each configured Firewalla switch reuses its existing `ap_{asset_id}_system_status` binary sensor as **Switch Status** (`ports` merging configured VLANs `pvid`/`untagged`/`tagged`/`network` with live `link`/`speed_mbps`, `cpu_usage_percent`, `free_memory_percent`, `uptime_seconds`, `switch_agent_version`, `switch_live_firmware_version`, unitless raw `poe_budget_util`, and conditional `uplink_port`/`upstream_*`) and adds one **Switch Health** (`problem`) binary sensor (`switch_{asset_id}_health`). Live switch telemetry and topology trees retain their last good values across up to **2 missed polls** before clearing.
+
+### Alarm Active security summaries
+
+In addition to active alarm counts, **Alarm Active** carries `weak_passwords` (`{count, hosts_scanned, weak_hosts}`), `last_weak_password_scan_at` / `_timestamp`, `blocked_destinations_today`, `blocked_inbound_today`, and `upnp_mappings`. The alarm predicate (`on`/`off`) remains driven solely by active alarms.
 
 Use these entities for a per-access-point health and coverage view on your
 dashboards. The AP host name follows the Firewalla app (the source of record);
@@ -964,6 +1006,10 @@ its tracker stays associated with the client host and keeps its name.
 
 ### Host-tracker lifecycle behavior
 
+- **Independent automatic trackers (`wifi_client_trackers` / `wired_client_trackers`):** Both options default to `false` in **System settings** (including on upgraded entries with absent keys). When enabled, automatic trackers are enabled, hidden by integration default, MAC-associated without creating a separate tracked-client device, and use translation-owned `{host_name}` naming.
+- **Topology & `is_wired` attributes:** Picked and automatic trackers publish Wi-Fi (`ap_mac`, `bssid`, `access_point`, `ssid`, `band`, `is_wired: false`) when matched to a configured AP, or wired (`switch_mac`, optional `switch_name`, optional `switch_port`, `is_wired: true`) when attached to a switch in the topology tree.
+- **Restart & restore:** Wired automatic trackers persist only `is_wired_auto` via `RestoreEntity` extra data (cleared on a Wi-Fi move); disabling automatic options prunes unpicked entries on setup and releases orphaned MAC-only device links when no same-entry entities remain.
+- **Cross-fork caution:** Because this attributes-first line (`2.7.0+`) shares the `firewalla_local` domain with entity-per-counter releases, parallel installs are unsupported and downgrading across forks is unsupported.
 - deselecting a device tracker removes the integration-managed tracker entity
   and tracked-client host for that config entry
 - reloading or temporarily unloading the config entry preserves the registry

@@ -46,12 +46,17 @@ from custom_components.firewalla_local.const import (
     ATTR_SYSTEM_WIFI_AUTO_STEER,
     ATTR_SYSTEM_WIFI_DFS_CHANNELS,
     CONF_AID,
+    CONF_DEVICE_TRACKERS,
     CONF_EID,
     CONF_GID,
     CONF_HOST,
     CONF_LICENSE,
     CONF_SYMMETRIC_KEY,
     DOMAIN,
+)
+from custom_components.firewalla_local.coordinator import (
+    get_enabled_wifi_client_trackers,
+    get_enabled_wired_client_trackers,
 )
 from custom_components.firewalla_local.helpers.attribute_budget import (
     ATTRIBUTE_BUDGET_BYTES,
@@ -1373,3 +1378,300 @@ async def test_alarm_active_out_of_range_epochs_read_as_absent(
     assert attributes[ATTR_ALARM_BLOCKED_INBOUND_TODAY] is None
     assert measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
     assert measure_bytes(_ha_envelope(entity_id, attributes)) < HA_STATE_BUDGET_BYTES
+
+
+def _worked_parity_payload() -> dict[str, Any]:
+    """Return synthetic payload for A=2,B=6,P=4,Q=3,D=2,F=1,G=4,W=2,L=1,K=1,R=10."""
+    base = _parity_payload(
+        switch_ports=10,
+        tagged_vlans=2,
+        with_security=True,
+        with_settings=True,
+        switch_live=True,
+        switch_topology=True,
+    )
+    # G=4 Gold physical ports
+    base["nicStates"] = {
+        f"eth{i}": {
+            "carrier": "1",
+            "speed": 1000,
+            "address": f"02:00:00:00:40:0{i}",
+            "duplex": "full",
+            "linkDown": 0,
+            "rxError": 0,
+            "txError": 0,
+            "crcError": 0,
+        }
+        for i in range(4)
+    }
+    # D=2 disk mounts, F=1 fan
+    base["diskUsage"] = {"/": 42, "/data": 63}
+    base["fanSpeed"] = 1850
+    # W=2 WAN usage summaries, L=1 enabled positive data plan
+    base["wanUsage"] = {
+        "wan-1": {"rx": 1000, "tx": 500},
+        "wan-2": {"rx": 2000, "tx": 800},
+    }
+    base["dataUsagePlan"] = {
+        "wanConfs": {
+            "wan-1": {"enabled": True, "quota": 1000000, "resetDay": 1},
+        }
+    }
+    # A=2 real APs (B=6 live bands, P=4 AP eths), K=1 switch (R=10 live ports)
+    apc = base["networkConfig"]["apc"]
+    apc["assets"] = {
+        "02:00:00:00:01:01": {"model": "fwap-D", "sysConfig": {"name": "AP One"}},
+        "02:00:00:00:01:02": {"model": "fwap-D", "sysConfig": {"name": "AP Two"}},
+        "02:00:00:00:02:01": {
+            "model": "fwsw-10",
+            "sysConfig": {"name": "Core Switch"},
+            "switchSysConfig": {
+                "portSettings": {
+                    str(i): {"pvid": 1, "untagged": [1], "tagged": []}
+                    for i in range(1, 11)
+                }
+            },
+        },
+    }
+    # Q=3 enabled SSID profiles
+    apc["profile"] = {
+        f"ssid-{i}": {
+            "ssid": f"TestNet-{i}",
+            "enabled": True,
+            "band": ["2g", "5g"],
+            "encryption": "wpa2",
+            "wpa3": True,
+        }
+        for i in range(1, 4)
+    }
+    base["apLive"] = {
+        ap_mac: {
+            "mac": ap_mac,
+            "uptime": 7200,
+            "cpuUtil": 12.0,
+            "memFree": 45.0,
+            "eths": {
+                "eth0": {"connected": True, "linkState": "up", "linkSpeed": 2500},
+                "eth1": {"connected": False, "linkState": "down", "linkSpeed": 0},
+            },
+            "radios": {
+                "2g": {"temp": 41},
+                "5g": {"temp": 44},
+                "6g": {"temp": 46},
+            },
+        }
+        for ap_mac in ("02:00:00:00:01:01", "02:00:00:00:01:02")
+    }
+    return base
+
+
+async def test_worked_parity_fixture_entity_counts_and_lifecycle(
+    hass: HomeAssistant,
+) -> None:
+    """Reconcile worked fixture counts against the plan delta formula."""
+    # Plan formula: 10 + D + F + 4G + 12A + 3B + 4P + 7Q + 3W + 2L + 2K + 2R
+    # with A=2, B=6, P=4, Q=3, D=2, F=1, G=4, W=2, L=1, K=1, R=10:
+    sensors_saved = (
+        10 + 2 + 1 + 3 * 4 + 12 * 2 + 3 * 6 + 3 * 4 + 7 * 3 + 3 * 2 + 2 * 1 + 2 * 1 + 10
+    )
+    binary_saved = 4 + 4 + 10
+    assert sensors_saved == 120
+    assert binary_saved == 18
+    assert sensors_saved + binary_saved == 138
+
+    payload = _worked_parity_payload()
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.0.2.1)",
+        data=_entry_data(),
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot(),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        entity_registry = er.async_get(hass)
+        entries = er.async_entries_for_config_entry(entity_registry, entry.entry_id)
+        by_domain: dict[str, list[str]] = {}
+        for item in entries:
+            by_domain.setdefault(item.domain, []).append(item.unique_id)
+
+        # 13 binary_sensor (3 core, 1 net, 3 SSID, 4 AP, 2 Switch), 1 sensor, 3 sw, btn
+        assert len(by_domain["binary_sensor"]) == 13
+        assert len(by_domain["sensor"]) == 1
+        assert len(by_domain["switch"]) == 3
+        assert len(by_domain["button"]) == 1
+        assert by_domain.get("device_tracker", []) == []
+        assert len(entries) == 18
+
+        # Incremental vs destination ba289e3 (K=1, Tdst=0): only switch health is new.
+        assert any(
+            uid.endswith("_switch_02:00:00:00:02:01_health_binary_sensor")
+            for uid in by_domain["binary_sensor"]
+        )
+        assert any(
+            uid.endswith("_ap_02:00:00:00:02:01_system_status_binary_sensor")
+            for uid in by_domain["binary_sensor"]
+        )
+
+        # Verify state machine, refresh, reload, and unload.
+        for item in entries:
+            assert hass.states.get(item.entity_id) is not None
+
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert (
+            len(er.async_entries_for_config_entry(entity_registry, entry.entry_id))
+            == 18
+        )
+
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert (
+            len(er.async_entries_for_config_entry(entity_registry, entry.entry_id))
+            == 18
+        )
+
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+async def test_minimal_box_fixture_no_wireless_no_plans_no_fan_no_trackers(
+    hass: HomeAssistant,
+) -> None:
+    """A minimal box with no wireless, plans, fan, or trackers stays clean."""
+    payload: dict[str, Any] = {
+        "policyRules": [],
+        "hosts": [],
+        "nicStates": {
+            "eth0": {"carrier": "1", "speed": 1000, "address": "02:00:00:00:40:00"}
+        },
+    }
+    entry = await _setup_parity_entry(hass, payload)
+    entity_registry = er.async_get(hass)
+    entries = er.async_entries_for_config_entry(entity_registry, entry.entry_id)
+
+    assert len(entries) == 5
+    sys_attrs = _parity_state_attributes(hass, "binary_sensor.firewalla_system_status")
+    assert sys_attrs.get(ATTR_SYSTEM_FAN_SPEED_RPM) is None
+    assert sys_attrs.get("current_wan_usage", {}) == {}
+    assert measure_bytes(sys_attrs) <= ATTRIBUTE_BUDGET_BYTES
+
+
+async def test_combined_recorder_and_d9_budget_across_all_anchors(
+    hass: HomeAssistant,
+) -> None:
+    """All anchors stay within D9 12,288 B / 16,384 B and keep deterministic order."""
+    payload = _worked_parity_payload()
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.0.2.1)",
+        data=_entry_data(),
+        options={CONF_DEVICE_TRACKERS: ["AA:BB:CC:DD:EE:00"]},
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot(),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        entity_registry = er.async_get(hass)
+        max_by_anchor: dict[str, int] = {}
+        first_poll: dict[str, dict[Any, Any]] = {}
+        for item in er.async_entries_for_config_entry(entity_registry, entry.entry_id):
+            if item.domain not in ("binary_sensor", "device_tracker"):
+                continue
+            attrs = _parity_state_attributes(hass, item.entity_id)
+            raw_bytes = measure_bytes(attrs)
+            ha_bytes = measure_bytes(_ha_envelope(item.entity_id, attrs))
+            assert raw_bytes <= ATTRIBUTE_BUDGET_BYTES, (item.entity_id, raw_bytes)
+            assert ha_bytes < HA_STATE_BUDGET_BYTES, (item.entity_id, ha_bytes)
+            max_by_anchor[item.entity_id] = raw_bytes
+            first_poll[item.entity_id] = attrs
+
+        assert len(max_by_anchor) >= 12
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        for entity_id, prev_attrs in first_poll.items():
+            cur = {
+                k: v
+                for k, v in _parity_state_attributes(hass, entity_id).items()
+                if not k.startswith("runtime_data_updated_at")
+            }
+            prev = {
+                k: v
+                for k, v in prev_attrs.items()
+                if not k.startswith("runtime_data_updated_at")
+            }
+            assert cur == prev
+
+
+async def test_upgrade_compatibility_from_ba289e3_preserves_ids_and_defaults(
+    hass: HomeAssistant,
+) -> None:
+    """Upgrading from ba289e3 defaults auto trackers off and keeps Switch Status ID."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.0.2.1)",
+        data=_entry_data(),
+        options={},
+    )
+    entry.add_to_hass(hass)
+    assert get_enabled_wifi_client_trackers(entry.options) is False
+    assert get_enabled_wired_client_trackers(entry.options) is False
+
+    entity_registry = er.async_get(hass)
+    existing_switch_status = entity_registry.async_get_or_create(
+        "binary_sensor",
+        DOMAIN,
+        f"{entry.entry_id}_ap_02:00:00:00:02:01_system_status_binary_sensor",
+        config_entry=entry,
+    )
+
+    payload = _worked_parity_payload()
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot(),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    reloaded_switch = entity_registry.async_get(existing_switch_status.entity_id)
+    assert reloaded_switch is not None
+    assert (
+        reloaded_switch.unique_id
+        == f"{entry.entry_id}_ap_02:00:00:00:02:01_system_status_binary_sensor"
+    )
+    assert not any(
+        e.domain == "device_tracker"
+        for e in er.async_entries_for_config_entry(entity_registry, entry.entry_id)
+    )

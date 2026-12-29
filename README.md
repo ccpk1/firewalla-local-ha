@@ -72,11 +72,14 @@ You can read state or call services this way, and both return structured data yo
 * **Watched-Device Monitoring:** Expose critical endpoints as connectivity sensors with stable activity attributes to ensure your vital hardware stays online.
 
 ### **Appliance & Data Visibility**
-* **Appliance Monitoring:** Track Firewalla system status, WAN IP details, uptime, memory/disk usage, per-port link/speed/MAC, Bluetooth MAC, box time zone, and the latest successful Speed Test natively. Includes a diagnostic `Sync runtime` button to force an immediate local data refresh.
+* **Appliance Monitoring:** Track Firewalla system status, WAN IP details, uptime, `booted_at`, `fan_speed_rpm`, memory/disk usage, extended per-port `ports` (`link`, `speed_mbps`, `mac`, `duplex`, `link_drops`, `errors`), Gold port MAC connections, controller/system settings, `new_hosts_24h`/`new_hosts_7d`, `current_wan_usage` (with `data_plan`), Bluetooth MAC, box time zone, and the latest successful Speed Test natively. Includes a diagnostic `Sync runtime` button to force an immediate local data refresh.
+* **Attributes-First Parity (`2.7.0`):** Related telemetry (ports, VLANs, WAN data plans, weak-password/block/UPnP summaries, new-host windows, and AP/switch diagnostics) lives on existing status anchors within a strict 12,288-byte per-entity attribute budget rather than creating dozens of per-port or per-counter entities.
+* **Switch Monitoring:** Firewalla switches reuse `ap_{asset_id}_system_status` as **Switch Status** (`ports` merging configured VLANs and live link/speed, `cpu_usage_percent`, `free_memory_percent`, `uptime_seconds`, `poe_budget_util`, and `uplink_*`) plus a separate **Switch Health** (`problem`) binary sensor.
 * **Internet Quality Monitoring:** Expose per-WAN ping latency and packet-loss sensors from the box's continuous Internet Quality monitor (15-minute samples), with recent history available as a report.
 * **Per-Network Entities:** Expose every Firewalla network (LAN, VLAN, VPN, WAN) as a native binary sensor carrying kind, VLAN ID, ports, IPv4/IPv6 + DHCP, host count, advanced options (mDNS/SSDP Relay, Block ICMP), and usage — including current-month WAN usage.
-* **Per-SSID Wireless Entities (AP7):** When Firewalla AP7 access points are present, expose every wireless network (SSID) as a native binary sensor (status + band, encryption, WPA3, VLAN, interface) and a toggle switch to pause/resume it — all under the Firewalla box device.
-* **Per-AP Device Monitoring (AP7):** Each Firewalla AP7 access point becomes its own Home Assistant device (linked to the box), with a system-status binary sensor exposing channel, LED, TX power, country, mesh mode, timezone, pause-WiFi/ACL state, live client counts, radio temperature, CPU, free memory, latency, uplink speed, boot time, and upstream rates, plus a Health binary sensor.
+* **Per-SSID Wireless Entities (AP7):** When Firewalla AP7 access points are present, expose every wireless network (SSID) as a native binary sensor (status + band, encryption, WPA3, VLAN, interface, `client_count`, and per-band `transmitted_bytes_<band>`/`received_bytes_<band>`) and a toggle switch to pause/resume it — all under the Firewalla box device.
+* **Per-AP Device Monitoring (AP7):** Each Firewalla AP7 access point becomes its own Home Assistant device (linked to the box), with a system-status binary sensor exposing channel, LED, TX power, country, mesh mode, timezone, pause-WiFi/ACL state, live client counts, radio temperature, CPU, free memory, `free_storage_percent`, `active_connections`, `load_1m`/`load_5m`/`load_15m`, `uplink_mac`, `ports`, `last_firmware_update_at`/`last_config_applied_at`, and upstream rates, plus a Health binary sensor.
+* **Automatic Wi-Fi & Wired Presence (Opt-In):** `wifi_client_trackers` and `wired_client_trackers` both default to `false` and can be enabled independently in System settings; picked and automatic trackers include `is_wired` and AP/switch topology attributes.
 * **Rich Local Reporting:** Over 30 native Home Assistant services cover host identity records, per-network configuration and usage, time usage history, WAN data, WAN event timelines, and current or archived alarms with their silences — all pulled directly from the local data plane without touching the cloud.
 
 ### **AI Assistant & MCP Access**
@@ -134,20 +137,22 @@ Financial support is **never required**, but it is the strongest motivation for 
 
 ### One-click HACS install
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=ccpk1&repository=firewalla-local-ha&category=integration)
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=asucrews&repository=firewalla-local-ha-attributes&category=integration)
 
 ### Manual HACS setup
 
 1. Ensure HACS is installed.
 2. In Home Assistant, open **HACS -> Integrations -> Custom repositories**.
-3. Add `https://github.com/ccpk1/firewalla-local-ha` as an **Integration** repository.
+3. Add `https://github.com/asucrews/firewalla-local-ha-attributes` as an **Integration** repository.
 4. Search for **Firewalla Local**, install it, and restart Home Assistant.
 5. Open **Settings -> Devices & Services -> Add Integration**.
 6. Choose **Firewalla Local** and complete the QR-based pairing flow.
 
+> **Upstream attribution & fork compatibility:** This attributes-first release line (`2.7.0+`) is maintained at [asucrews/firewalla-local-ha-attributes](https://github.com/asucrews/firewalla-local-ha-attributes) and builds on upstream [ccpk1/firewalla-local-ha](https://github.com/ccpk1/firewalla-local-ha). Because both share the `firewalla_local` domain, parallel installations are not supported and cross-fork downgrade to entity-per-counter releases is unsupported.
+
 ## 📖 **User Guide**
 
-The operating guide lives here: [docs/USER_GUIDE.md](https://github.com/ccpk1/firewalla-local-ha/blob/main/docs/USER_GUIDE.md).
+The operating guide lives here: [docs/USER_GUIDE.md](https://github.com/asucrews/firewalla-local-ha-attributes/blob/main/docs/USER_GUIDE.md).
 
 It is organized around the jobs you can do with the integration:
 
@@ -196,9 +201,9 @@ Repository layout:
 
 ## 🤝 **Community and Contribution**
 
-- Issues and feature requests: https://github.com/ccpk1/firewalla-local-ha/issues
-- Discussions: https://github.com/ccpk1/firewalla-local-ha/discussions
-- Pull requests: https://github.com/ccpk1/firewalla-local-ha/pulls
+- Issues and feature requests: https://github.com/asucrews/firewalla-local-ha-attributes/issues
+- Pull requests: https://github.com/asucrews/firewalla-local-ha-attributes/pulls
+- Upstream project: https://github.com/ccpk1/firewalla-local-ha
 
 ## 🔒 **Security and Support Posture**
 
