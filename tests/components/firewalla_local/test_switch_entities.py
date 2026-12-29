@@ -751,6 +751,13 @@ async def test_switch_health_survives_missing_apc_assets(
         )
         is not None
     )
+    # The Switch Status anchor survives the same reload.
+    assert (
+        registry.async_get_entity_id(
+            "binary_sensor", DOMAIN, _status_unique_id(entry, _SWITCH_MAC)
+        )
+        is not None
+    )
 
 
 async def test_switch_health_survives_missing_model(

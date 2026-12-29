@@ -2909,9 +2909,20 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             entity_registry.async_remove(entity_entry.entity_id)
 
     async def async_reconcile_ap_entities(self, asset_ids: tuple[str, ...]) -> None:
-        """Retain only AP status and Health entities; remove stale AP entries."""
-        entity_registry = er.async_get(self.coordinator.hass)
+        """Retain only AP status and Health entities; remove stale AP entries.
+
+        Like every other destructive reconcile, pruning runs only against a
+        confirmed inventory: without authoritative APC assets an absent asset
+        may be a degraded payload rather than a retirement, so nothing is
+        deleted. A real authoritative empty inventory still prunes.
+        """
         wireless_manager = self.coordinator.wireless_manager
+        if (
+            wireless_manager is None
+            or not wireless_manager.has_authoritative_apc_assets
+        ):
+            return
+        entity_registry = er.async_get(self.coordinator.hass)
         expected_unique_ids: set[str] = set()
         for asset_id in asset_ids:
             expected_unique_ids.add(
