@@ -232,6 +232,8 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         self._network_names_by_uuid: dict[str, str] | None = None
         self._network_names_cache_data: FirewallaRuntimeSnapshot | None = None
         self._booted_at: datetime | None = None
+        self._pre_refresh_booted_at: datetime | None = None
+        self._refresh_uptime_seconds: int | None = None
 
     def handle_refresh(self, snapshot: FirewallaRuntimeSnapshot) -> None:
         """Shape manager-owned appliance views from one refresh snapshot."""
@@ -958,40 +960,76 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             )
         return ports
 
-    def _build_booted_at(self, uptime_seconds: int | None) -> datetime | None:
+    @staticmethod
+    def _boot_candidate(
+        uptime_seconds: int | None, reference_at: datetime
+    ) -> datetime | None:
+        """Return the minute-rounded boot instant for one uptime sample."""
+        if uptime_seconds is None or uptime_seconds < 0:
+            return None
+        boot_epoch = reference_at.timestamp() - uptime_seconds
+        if boot_epoch <= 0:
+            return None
+        rounded_epoch = round(boot_epoch / 60) * 60
+        try:
+            return datetime.fromtimestamp(rounded_epoch, tz=UTC)
+        except (OverflowError, OSError, ValueError):
+            return None
+
+    @staticmethod
+    def _stabilize_booted_at(
+        candidate: datetime | None, previous: datetime | None
+    ) -> datetime | None:
+        """Hold the previous instant when the candidate jitters by <= 60s."""
+        if (
+            candidate is not None
+            and previous is not None
+            and abs((candidate - previous).total_seconds()) <= 60
+        ):
+            return previous
+        return candidate
+
+    def _build_booted_at(
+        self, uptime_seconds: int | None, reference_at: datetime | None = None
+    ) -> datetime | None:
         """Stabilize the box boot time once per refresh, rounded to the minute.
 
-        Uses the current refresh time minus valid uptime. The previous valid
+        Uses the refresh time minus valid uptime. The previous valid
         instant is held when a new candidate jitters by at most 60 seconds so
         the published time does not flap between polls; missing or invalid
         uptime resets the hold. Entity properties only read the result.
         """
-        reference_at = dt_util.utcnow()
-        if uptime_seconds is None or uptime_seconds < 0:
-            self._booted_at = None
-            return None
-        boot_epoch = reference_at.timestamp() - uptime_seconds
-        if boot_epoch <= 0:
-            self._booted_at = None
-            return None
-        rounded_epoch = round(boot_epoch / 60) * 60
-        try:
-            candidate = datetime.fromtimestamp(rounded_epoch, tz=UTC)
-        except (OverflowError, OSError, ValueError):
-            self._booted_at = None
-            return None
-        if (
-            self._booted_at is not None
-            and abs((candidate - self._booted_at).total_seconds()) <= 60
-        ):
-            return self._booted_at
-        self._booted_at = candidate
-        return candidate
+        if reference_at is None:
+            reference_at = dt_util.utcnow()
+        self._booted_at = self._stabilize_booted_at(
+            self._boot_candidate(uptime_seconds, reference_at), self._booted_at
+        )
+        return self._booted_at
+
+    def finalize_booted_at(self, completed_at: datetime) -> datetime | None:
+        """Restabilize the boot instant from the completed refresh timestamp.
+
+        The coordinator calls this once per successful refresh after the async
+        network refreshes complete, so the published instant reflects when the
+        refresh finished rather than when shaping started. The jitter hold and
+        reset apply against the pre-refresh baseline, so the baseline advances
+        exactly once per refresh. Entity properties only read the result.
+        """
+        finalized = self._stabilize_booted_at(
+            self._boot_candidate(self._refresh_uptime_seconds, completed_at),
+            self._pre_refresh_booted_at,
+        )
+        self._booted_at = finalized
+        if self._system_status is not None:
+            self._system_status.booted_at = finalized
+        return finalized
 
     def _build_system_status(
         self, appliance_runtime: FirewallaApplianceRuntimeInput
     ) -> FirewallaSystemStatus:
         """Shape the appliance status view from protocol-facing input."""
+        self._pre_refresh_booted_at = self._booted_at
+        self._refresh_uptime_seconds = appliance_runtime.uptime_seconds
         wan_ip, wan_ips = self._build_wan_ips()
         fan_speed_rpm = appliance_runtime.fan_speed_rpm
         if fan_speed_rpm is None:

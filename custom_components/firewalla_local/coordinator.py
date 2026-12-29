@@ -374,7 +374,10 @@ class FirewallaDataUpdateCoordinator(DataUpdateCoordinator[FirewallaRuntimeSnaps
         if self.alarm_manager is not None:
             self.alarm_manager.handle_refresh(snapshot)
 
-        self.last_runtime_data_updated_at = dt_util.utcnow()
+        completed_at = dt_util.utcnow()
+        self.last_runtime_data_updated_at = completed_at
+        if self.integration_manager is not None:
+            self.integration_manager.finalize_booted_at(completed_at)
 
         return snapshot
 

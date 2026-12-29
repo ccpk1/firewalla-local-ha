@@ -944,6 +944,7 @@ def test_switch_fields_and_port_settings_parsing() -> None:
     assert by_port[4].untagged == ()
     assert by_port[4].tagged == ()
     assert by_port[4].lan_uid is None
+    assert switch.ports_truncated is False
 
 
 def test_switch_port_keys_canonicalize_digit_aliases() -> None:
@@ -973,6 +974,39 @@ def test_switch_port_keys_canonicalize_digit_aliases() -> None:
     (switch,) = manager.get_access_points()
     assert [setting.port for setting in switch.port_settings] == [1]
     assert switch.port_settings[0].pvid == 10
+
+
+def test_switch_overlong_port_key_skips_and_flags_truncation() -> None:
+    """Test an overlong configured port key is skipped and flagged."""
+    manager = _make_manager()
+    manager.handle_refresh(
+        {
+            "networkConfig": {
+                "apc": {
+                    "assets": {
+                        "asset-1": {
+                            "model": "FWSW-B",
+                            "sysConfig": {"name": "Core Switch"},
+                            "switchSysConfig": {
+                                "portSettings": {
+                                    "1": {"pvid": 10, "untagged": [10], "tagged": []},
+                                    "1" * 129: {
+                                        "pvid": 1,
+                                        "untagged": [],
+                                        "tagged": [],
+                                    },
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+        }
+    )
+
+    (switch,) = manager.get_access_points()
+    assert [setting.port for setting in switch.port_settings] == [1]
+    assert switch.ports_truncated is True
 
 
 def test_access_point_live_extensions_parse_telemetry() -> None:

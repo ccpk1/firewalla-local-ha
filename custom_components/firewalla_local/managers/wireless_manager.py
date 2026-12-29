@@ -15,6 +15,7 @@ from homeassistant.util.json import JsonObjectType
 
 from ..api import FirewallaApiClient
 from ..coordinator import FirewallaConfigEntry, FirewallaDataUpdateCoordinator
+from ..helpers.attribute_budget import DISPLAY_TEXT_BOUND_BYTES
 from ..models import FirewallaAccessPointStatus
 from ..utils.values import (
     normalized_bool,
@@ -283,6 +284,7 @@ class FirewallaAccessPoint:
         "name",
         "pause_wifi",
         "port_settings",
+        "ports_truncated",
         "timezone",
         "tx_power",
         "tx_power_by_band",
@@ -309,6 +311,7 @@ class FirewallaAccessPoint:
         firmware_version: str | None = None,
         ip_address: str | None = None,
         port_settings: tuple[FirewallaSwitchPortSetting, ...] = (),
+        ports_truncated: bool = False,
     ) -> None:
         """Initialize one access point or switch."""
         self.asset_id = asset_id
@@ -331,6 +334,7 @@ class FirewallaAccessPoint:
         self.firmware_version = firmware_version
         self.ip_address = ip_address
         self.port_settings = port_settings
+        self.ports_truncated = ports_truncated
 
     def is_access_point(self, *, has_live: bool = False) -> bool:
         """Return whether this asset is a Wi-Fi access point (not a switch)."""
@@ -726,20 +730,22 @@ class FirewallaWirelessManager(FirewallaBaseManager):
     @staticmethod
     def _parse_switch_port_settings(
         raw_asset: Mapping[str, object],
-    ) -> tuple[FirewallaSwitchPortSetting, ...]:
+    ) -> tuple[tuple[FirewallaSwitchPortSetting, ...], bool]:
         """Parse switchSysConfig.portSettings sorted numerically by port.
 
         Digit keys canonicalize to decimal integers, so a zero-padded alias
         merges with its canonical key instead of publishing a second record.
+        Returns the settings plus whether an overlong port key was skipped.
         """
         raw_switch_sys_config = raw_asset.get(_RAW_SWITCH_SYS_CONFIG_KEY)
         if not isinstance(raw_switch_sys_config, dict):
-            return ()
+            return (), False
         raw_port_settings = raw_switch_sys_config.get(_RAW_PORT_SETTINGS_KEY)
         if not isinstance(raw_port_settings, dict):
-            return ()
+            return (), False
 
         ports_by_num: dict[int, tuple[str, FirewallaSwitchPortSetting]] = {}
+        skipped_overlong_key = False
         for raw_port_key in sorted(
             key for key in raw_port_settings if isinstance(key, str)
         ):
@@ -748,10 +754,13 @@ class FirewallaWirelessManager(FirewallaBaseManager):
                 continue
             stripped_key = raw_port_key.strip()
             if not stripped_key.isascii() or not stripped_key.isdigit():
+                if len(raw_port_key.encode("utf-8")) > DISPLAY_TEXT_BOUND_BYTES:
+                    skipped_overlong_key = True
                 continue
             if len(stripped_key) > 10:
                 # Absurdly long digit strings are not port numbers, and int()
                 # refuses thousands of digits outright: skip them as unknown.
+                skipped_overlong_key = True
                 continue
             port_num = int(stripped_key)
             raw_app = raw_port_value.get(_RAW_APP_KEY)
@@ -772,7 +781,10 @@ class FirewallaWirelessManager(FirewallaBaseManager):
                 raw_port_key == str(port_num) and existing[0] != str(port_num)
             ):
                 ports_by_num[port_num] = (raw_port_key, setting)
-        return tuple(setting for _, (_, setting) in sorted(ports_by_num.items()))
+        return (
+            tuple(setting for _, (_, setting) in sorted(ports_by_num.items())),
+            skipped_overlong_key,
+        )
 
     def _parse_base_access_points(self) -> tuple[FirewallaAccessPoint, ...]:
         """Parse configured AP7 access points from networkConfig.apc.assets."""
@@ -790,6 +802,7 @@ class FirewallaWirelessManager(FirewallaBaseManager):
             raw_channel = sys_config.get(_RAW_CHANNEL_KEY)
             channel = raw_channel if isinstance(raw_channel, dict) else {}
             raw_tx_power = sys_config.get(_RAW_TX_POWER_KEY)
+            port_settings, ports_truncated = self._parse_switch_port_settings(raw_asset)
             access_points.append(
                 FirewallaAccessPoint(
                     asset_id=asset_id,
@@ -849,7 +862,8 @@ class FirewallaWirelessManager(FirewallaBaseManager):
                     client_count=None,
                     firmware_version=_as_str(raw_asset.get(_RAW_VER_KEY)),
                     ip_address=_as_str(raw_asset.get(_RAW_IP_KEY)),
-                    port_settings=self._parse_switch_port_settings(raw_asset),
+                    port_settings=port_settings,
+                    ports_truncated=ports_truncated,
                 )
             )
         return tuple(access_points)

@@ -23,10 +23,12 @@ from custom_components.firewalla_local.api.exceptions import (
 )
 from custom_components.firewalla_local.binary_sensor import (
     FirewallaAlarmActiveBinarySensor,
+    FirewallaSystemStatusBinarySensor,
 )
 from custom_components.firewalla_local.const import (
     ATTR_INTEGRATION,
     ATTR_PURPOSE,
+    ATTR_SYSTEM_BOOTED_AT,
     CONF_AID,
     CONF_DEVICE_TRACKER_AWAY_WINDOW,
     CONF_DEVICE_TRACKERS,
@@ -2081,3 +2083,118 @@ async def test_get_runtime_inventory_service_requires_selector_with_multiple_ent
             blocking=True,
             return_response=True,
         )
+
+
+async def test_coordinator_finalizes_booted_at_from_completed_refresh(
+    hass: HomeAssistant, freezer
+) -> None:
+    """Test a spanning refresh publishes boot from the completed timestamp.
+
+    The refresh starts at 01:33:29 and completes at 01:33:31 with 3,600s
+    uptime, so the stabilized instant must be 00:34 (completed refresh), not
+    00:33 (shaping start). Entity reads stay pure across a missing-uptime
+    refresh in between.
+    """
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+    )
+    entry.add_to_hass(hass)
+
+    uptime_snapshot = replace(
+        _mock_snapshot(),
+        appliance_runtime=FirewallaApplianceRuntimeInput(uptime_seconds=3600),
+    )
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_mock_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=uptime_snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    coordinator = entry.runtime_data.coordinator
+    manager = entry.runtime_data.integration_manager
+    sensor = FirewallaSystemStatusBinarySensor(entry)
+
+    freezer.move_to("2026-06-22 01:33:29")
+    real_network_usage = manager.async_refresh_network_usage
+
+    async def _advance_and_refresh() -> None:
+        freezer.move_to("2026-06-22 01:33:31")
+        await real_network_usage()
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_mock_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=uptime_snapshot,
+        ),
+        patch.object(manager, "async_refresh_network_usage", new=_advance_and_refresh),
+    ):
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+    assert coordinator.last_runtime_data_updated_at == datetime(
+        2026, 6, 22, 1, 33, 31, tzinfo=UTC
+    )
+    assert manager.system_status is not None
+    assert manager.system_status.booted_at == datetime(2026, 6, 22, 0, 34, tzinfo=UTC)
+
+    baseline = manager._booted_at
+    attributes = sensor.extra_state_attributes
+    assert attributes[ATTR_SYSTEM_BOOTED_AT] == "2026-06-22T00:34:00+00:00"
+    assert manager._booted_at == baseline
+
+    freezer.move_to("2026-06-22 01:33:50")
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_mock_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_mock_snapshot(),
+        ),
+    ):
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+    assert manager.system_status is not None
+    assert manager.system_status.booted_at is None
+    assert sensor.extra_state_attributes[ATTR_SYSTEM_BOOTED_AT] is None
+    assert manager._booted_at is None
+
+    freezer.move_to("2026-06-22 01:34:10")
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_mock_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=uptime_snapshot,
+        ),
+    ):
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+    assert manager.system_status is not None
+    assert manager.system_status.booted_at == datetime(2026, 6, 22, 0, 34, tzinfo=UTC)

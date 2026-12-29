@@ -263,7 +263,7 @@ def _parity_payload(
             "pvid": 10 if port == 1 else 1,
             "untagged": [10] if port == 1 else [],
             "tagged": list(range(20, 20 + tagged_vlans)),
-            "app": {"lanUid": "lan-uuid-1"} if port == 1 else {},
+            "app": {"lanUid": "lan-uuid-1"},
         }
     assets: dict[str, Any] = {
         "asset-ap-1": {
@@ -769,5 +769,59 @@ async def test_ap_status_sheds_ports_with_marker(
     assert attributes[ATTR_AP_PORTS]
     assert len(attributes[ATTR_AP_PORTS]) < 150
     assert attributes["uplink_mac"] == "7c:10:c9:11:22:33"
+    assert measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
+    assert measure_bytes(_ha_envelope(entity_id, attributes)) < HA_STATE_BUDGET_BYTES
+
+
+async def test_system_status_bounds_overlong_gold_duplex_with_marker(
+    hass: HomeAssistant,
+) -> None:
+    """Test a 150-byte Gold duplex is bounded and marks the dictionary."""
+    payload = _parity_payload(switch_ports=0)
+    payload["nicStates"] = {
+        "eth0": {
+            "carrier": "1",
+            "speed": 1000,
+            "address": "20:6D:31:01:5E:DD",
+            "duplex": "x" * 150,
+            "linkDown": 0,
+            "rxError": 0,
+            "txError": 0,
+            "crcError": 0,
+        }
+    }
+    await _setup_parity_entry(hass, payload)
+
+    entity_id = "binary_sensor.firewalla_system_status"
+    attributes = _parity_state_attributes(hass, entity_id)
+
+    duplex = attributes[ATTR_SYSTEM_PORTS]["eth0"]["duplex"]
+    assert isinstance(duplex, str)
+    assert len(duplex.encode("utf-8")) <= 128
+    assert attributes[ATTR_DETAILS_TRUNCATED] is True
+    assert measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
+    assert measure_bytes(_ha_envelope(entity_id, attributes)) < HA_STATE_BUDGET_BYTES
+
+
+async def test_switch_status_skips_overlong_port_key_with_marker(
+    hass: HomeAssistant,
+) -> None:
+    """Test a 129-digit configured switch port key is skipped and marked."""
+    payload = _parity_payload(switch_ports=4, tagged_vlans=3)
+    network_config = payload["networkConfig"]
+    assert isinstance(network_config, dict)
+    port_settings = network_config["apc"]["assets"]["asset-sw-1"]["switchSysConfig"][
+        "portSettings"
+    ]
+    assert isinstance(port_settings, dict)
+    port_settings["1" * 129] = {"pvid": 1, "untagged": [], "tagged": []}
+    await _setup_parity_entry(hass, payload)
+
+    entity_id = "binary_sensor.core_switch_switch_status"
+    attributes = _parity_state_attributes(hass, entity_id)
+
+    assert attributes[ATTR_DETAILS_TRUNCATED] is True
+    assert set(attributes["ports"]) == {"1", "2", "3", "4"}
+    assert attributes["ports"]["1"]["network"] == "Office LAN"
     assert measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
     assert measure_bytes(_ha_envelope(entity_id, attributes)) < HA_STATE_BUDGET_BYTES

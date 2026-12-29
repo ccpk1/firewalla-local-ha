@@ -433,7 +433,7 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
                 if system_status is not None
                 else None
             ),
-            ATTR_SYSTEM_PORTS: self._build_ports_attribute(),
+            ATTR_SYSTEM_PORTS: self._build_ports_attribute(tracker),
             ATTR_SYSTEM_BLUETOOTH_MAC: self._build_bluetooth_mac_attribute(),
             ATTR_SYSTEM_TIMEZONE: (
                 system_status.timezone_name if system_status is not None else None
@@ -467,14 +467,16 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
             force_truncated=tracker.truncated,
         )
 
-    def _build_ports_attribute(self) -> dict[str, dict[str, str | int | None]]:
+    def _build_ports_attribute(
+        self, tracker: _TruncationTracker
+    ) -> dict[str, dict[str, str | int | None]]:
         """Return the physical port state map with link and error counters."""
         return {
             port_name: {
                 "link": "up" if port.connected else "down",
                 "speed_mbps": port.speed_mbps,
                 "mac": port.mac,
-                "duplex": port.duplex,
+                "duplex": tracker.bind(port.duplex),
                 "link_drops": port.link_drops,
                 "errors": port.errors,
             }
@@ -930,6 +932,8 @@ class FirewallaSwitchStatusBinarySensor(_FirewallaAccessPointBinarySensor):
         """
         if switch is None:
             return {}
+        if switch.ports_truncated:
+            tracker.skip()
         network_names = self.integration_manager.get_network_names_by_uuid()
         ports: dict[str, dict[str, str | int | list[int] | None]] = {}
         for setting in switch.port_settings:
