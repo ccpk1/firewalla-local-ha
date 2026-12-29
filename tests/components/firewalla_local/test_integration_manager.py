@@ -2233,6 +2233,22 @@ def test_get_system_ports_rejects_fractional_floats() -> None:
     assert ports["eth1"].errors == 6
 
 
+def test_system_status_fan_fallback_rejects_fractional_payload() -> None:
+    """Test a fractional payload fanSpeed stays absent instead of truncating.
+
+    The client already rejects ``2500.7`` from the runtime input; the init
+    payload fallback must apply the same integral policy rather than
+    silently flooring it back to ``2500``.
+    """
+    manager = _build_manager(_talker_snapshot())
+    manager.coordinator.last_init_payload = {"fanSpeed": 2500.7}
+
+    assert (
+        manager._build_system_status(FirewallaApplianceRuntimeInput()).fan_speed_rpm
+        is None
+    )
+
+
 def test_system_status_prefers_runtime_fan_speed_then_payload() -> None:
     """Test fanSpeed falls back to the init payload and rejects negatives."""
     manager = _build_manager(_talker_snapshot())

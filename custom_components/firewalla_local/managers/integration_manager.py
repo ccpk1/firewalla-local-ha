@@ -964,7 +964,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         fan_speed_rpm = appliance_runtime.fan_speed_rpm
         if fan_speed_rpm is None:
             raw_fan_speed = (self.coordinator.last_init_payload or {}).get("fanSpeed")
-            parsed_fan_speed = normalized_int(raw_fan_speed)
+            parsed_fan_speed = normalized_integral_int(raw_fan_speed)
             if parsed_fan_speed is not None and parsed_fan_speed >= 0:
                 fan_speed_rpm = parsed_fan_speed
         elif fan_speed_rpm < 0:
