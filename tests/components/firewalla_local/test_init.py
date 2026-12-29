@@ -6,18 +6,21 @@ import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import ATTR_DOMAIN, ATTR_SERVICE, EVENT_SERVICE_REGISTERED
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ServiceValidationError
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.firewalla_local.api.exceptions import (
+    FirewallaApiError,
     FirewallaAuthError,
     FirewallaConnectionError,
     FirewallaLocalRuntimeNotReadyError,
@@ -2335,6 +2338,135 @@ def test_device_registry_helpers_across_models(hass: HomeAssistant) -> None:
         assert other_connection in reloaded_shared.connections
 
 
+async def test_primary_device_port_macs_setup_refresh_and_metadata(
+    hass: HomeAssistant,
+) -> None:
+    """Primary port MACs union on setup/refresh; customizations survive."""
+    single_entry_model = hasattr(dr.DeviceEntry, "config_entry_id")
+    foreign_entry = MockConfigEntry(domain="upnp", unique_id="foreign-upnp")
+    foreign_entry.add_to_hass(hass)
+    device_registry = dr.async_get(hass)
+    foreign_device = device_registry.async_get_or_create(
+        config_entry_id=foreign_entry.entry_id,
+        identifiers={("upnp", "wan-gateway")},
+        connections={(dr.CONNECTION_NETWORK_MAC, "02:00:00:00:10:01")},
+        name="Firewalla UPnP",
+    )
+    area = ar.async_get(hass).async_get_or_create("Network Closet")
+
+    entry = _device_setup_entry(hass, _mock_snapshot())
+    existing_primary = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "license-123")},
+        name="Custom Primary Box",
+    )
+    device_registry.async_update_device(
+        existing_primary.id,
+        name_by_user="My Gateway",
+        area_id=area.id,
+    )
+
+    initial_payload: dict[str, object] = {
+        "policyRules": [],
+        "nicStates": {
+            "eth0": {"carrier": "1", "address": "02-00-00-00-10-01"},
+            "eth1": {"carrier": "1", "address": " 02:00:00:00:10:02 "},
+            "eth2": {"carrier": "0", "address": ""},
+            "eth3": {"carrier": "0", "address": "not-a-mac"},
+            "eth4": {"carrier": "0"},
+        },
+    }
+    later_payload: dict[str, object] = {
+        "policyRules": [],
+        "nicStates": {
+            "eth1": {"carrier": "1", "address": "02:00:00:00:10:02"},
+            "eth5": {"carrier": "1", "address": "02:00:00:00:10:05"},
+        },
+    }
+    get_payload = AsyncMock(return_value=initial_payload)
+    await _async_setup_device_entry(hass, entry, get_payload, _mock_snapshot())
+
+    gold_device = async_get_entry_device(
+        device_registry, (DOMAIN, "license-123"), entry.entry_id
+    )
+    reloaded_foreign = device_registry.async_get(foreign_device.id)
+    assert gold_device is not None
+    assert gold_device.id == existing_primary.id
+    assert gold_device.name_by_user == "My Gateway"
+    assert gold_device.area_id == area.id
+    assert gold_device.identifiers == {(DOMAIN, "license-123")}
+    assert reloaded_foreign is not None
+    assert reloaded_foreign.connections == {
+        (dr.CONNECTION_NETWORK_MAC, "02:00:00:00:10:01")
+    }
+    if single_entry_model:
+        # Connections are unique per config entry on this model, so the
+        # foreign device's MAC never collides: both valid MACs join while
+        # invalid and blank addresses never do.
+        assert gold_device.connections == {
+            (dr.CONNECTION_NETWORK_MAC, "02:00:00:00:10:01"),
+            (dr.CONNECTION_NETWORK_MAC, "02:00:00:00:10:02"),
+        }
+    else:
+        assert gold_device.connections == set()
+
+    refresh_payload_patch = patch(
+        "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+        new=get_payload,
+    )
+    refresh_snapshot_patch = patch(
+        "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+        return_value=_mock_snapshot(),
+    )
+    with (
+        refresh_payload_patch,
+        refresh_snapshot_patch,
+        patch.object(
+            device_registry,
+            "async_update_device",
+            wraps=device_registry.async_update_device,
+        ) as update_spy,
+    ):
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert update_spy.call_count == 0
+
+    get_payload.return_value = later_payload
+    with refresh_payload_patch, refresh_snapshot_patch:
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+    gold_device = async_get_entry_device(
+        device_registry, (DOMAIN, "license-123"), entry.entry_id
+    )
+    assert gold_device is not None
+    assert gold_device.name_by_user == "My Gateway"
+    assert gold_device.area_id == area.id
+    if single_entry_model:
+        # eth0 vanished from the payload but its MAC is never subtracted;
+        # the late eth5 MAC unions in.
+        assert gold_device.connections == {
+            (dr.CONNECTION_NETWORK_MAC, "02:00:00:00:10:01"),
+            (dr.CONNECTION_NETWORK_MAC, "02:00:00:00:10:02"),
+            (dr.CONNECTION_NETWORK_MAC, "02:00:00:00:10:05"),
+        }
+    else:
+        assert gold_device.connections == set()
+
+    # A direct call preserves custom names, areas and identifiers.
+    device_registry.async_update_device(gold_device.id, name="Preserved Box Name")
+    entry.runtime_data.integration_manager.async_reconcile_primary_device_macs(
+        device_registry.async_get(gold_device.id)
+    )
+    gold_device = async_get_entry_device(
+        device_registry, (DOMAIN, "license-123"), entry.entry_id
+    )
+    assert gold_device is not None
+    assert gold_device.name == "Preserved Box Name"
+    assert gold_device.name_by_user == "My Gateway"
+    assert gold_device.area_id == area.id
+    assert gold_device.identifiers == {(DOMAIN, "license-123")}
+
+
 async def test_ap_device_mac_collision_skipped_and_logged_once(
     hass: HomeAssistant, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -2583,3 +2715,375 @@ async def test_tracked_client_prune_keeps_ap_and_foreign_devices(
     assert device_registry.async_get(ap_device.id) is not None
     assert device_registry.async_get(router_device.id) is not None
     assert device_registry.async_get(foreign_device.id) is not None
+
+
+async def test_per_poll_refresh_updates_ap_devices_without_prune(
+    hass: HomeAssistant,
+) -> None:
+    """Successful polls add and rename AP devices but never prune them."""
+    entry = _device_setup_entry(hass, _mock_snapshot())
+    setup_payload = _ap_asset_payload(
+        {
+            "02:00:00:00:01:01": {
+                "model": "fwap-D",
+                "sysConfig": {"name": "Lab AP"},
+            }
+        }
+    )
+    await _async_setup_device_entry(
+        hass, entry, AsyncMock(return_value=setup_payload), _mock_snapshot()
+    )
+    manager = entry.runtime_data.integration_manager
+    device_registry = dr.async_get(hass)
+    lab_device = async_get_entry_device(
+        device_registry,
+        manager.build_ap_device_identifier("02:00:00:00:01:01"),
+        entry.entry_id,
+    )
+    assert lab_device is not None
+    assert lab_device.name == "Lab AP"
+
+    renamed_payload = _ap_asset_payload(
+        {
+            "02:00:00:00:01:01": {
+                "model": "fwap-D",
+                "sysConfig": {"name": "Lab AP Renamed"},
+            },
+            "02:00:00:00:02:02": {
+                "model": "fwap-D",
+                "sysConfig": {"name": "Garage AP"},
+            },
+        }
+    )
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=renamed_payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_mock_snapshot(),
+        ),
+    ):
+        await manager.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert manager.coordinator.last_update_success is True
+
+    lab_device = async_get_entry_device(
+        device_registry,
+        manager.build_ap_device_identifier("02:00:00:00:01:01"),
+        entry.entry_id,
+    )
+    assert lab_device is not None
+    assert lab_device.name == "Lab AP Renamed"
+    assert (
+        async_get_entry_device(
+            device_registry,
+            manager.build_ap_device_identifier("02:00:00:00:02:02"),
+            entry.entry_id,
+        )
+        is not None
+    )
+
+    retired_payload = _ap_asset_payload(
+        {
+            "02:00:00:00:02:02": {
+                "model": "fwap-D",
+                "sysConfig": {"name": "Garage AP"},
+            }
+        }
+    )
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=retired_payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_mock_snapshot(),
+        ),
+    ):
+        await manager.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert manager.coordinator.last_update_success is True
+
+    # The retired AP is authoritative-absent but per-poll cleanup never
+    # prunes: the device survives until a setup-time reconcile runs.
+    assert (
+        async_get_entry_device(
+            device_registry,
+            manager.build_ap_device_identifier("02:00:00:00:01:01"),
+            entry.entry_id,
+        )
+        is not None
+    )
+
+
+async def _setup_entry_for_reconcile_tests(hass: HomeAssistant) -> MockConfigEntry:
+    """Set up one entry with a representative payload for reconcile tests."""
+    entry = _device_setup_entry(hass, _mock_snapshot())
+    await _async_setup_device_entry(
+        hass,
+        entry,
+        AsyncMock(return_value=_mock_runtime_payload()),
+        _mock_snapshot(),
+    )
+    return entry
+
+
+async def test_coordinator_reconcile_failure_warns_once_then_recovers(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One registry fault warns once; recovery logs cleanly and resets."""
+    entry = await _setup_entry_for_reconcile_tests(hass)
+    runtime_data = entry.runtime_data
+    caplog.set_level(logging.DEBUG, logger="custom_components.firewalla_local.const")
+    refresh = AsyncMock(return_value=_mock_runtime_payload())
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=refresh,
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_mock_snapshot(),
+        ),
+        patch.object(
+            runtime_data.integration_manager,
+            "async_reconcile_ap_devices",
+            side_effect=RuntimeError("registry boom"),
+        ),
+    ):
+        await runtime_data.coordinator.async_refresh()
+        assert runtime_data.coordinator.last_update_success is True
+        await runtime_data.coordinator.async_refresh()
+        assert runtime_data.coordinator.last_update_success is True
+
+    streak = [
+        record
+        for record in caplog.records
+        if "reconciling Firewalla devices" in record.message
+    ]
+    assert len(streak) == 2
+    assert streak[0].levelno == logging.WARNING
+    assert streak[0].exc_info is not None
+    assert streak[1].levelno == logging.DEBUG
+    assert streak[1].exc_info is not None
+    for record in streak:
+        assert "02:00" not in record.message
+        assert "192.168" not in record.message
+        assert "Kaden" not in record.message
+        assert entry.entry_id not in record.message
+
+    # A successful reconcile resets the streak and logs recovery once.
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_mock_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_mock_snapshot(),
+        ),
+    ):
+        await runtime_data.coordinator.async_refresh()
+        assert runtime_data.coordinator.last_update_success is True
+    assert "device reconciliation recovered" in caplog.text
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_mock_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_mock_snapshot(),
+        ),
+        patch.object(
+            runtime_data.integration_manager,
+            "async_reconcile_ap_devices",
+            side_effect=RuntimeError("registry boom again"),
+        ),
+    ):
+        await runtime_data.coordinator.async_refresh()
+        assert runtime_data.coordinator.last_update_success is True
+
+    warnings = [
+        record
+        for record in caplog.records
+        if "reconciling Firewalla devices" in record.message
+        and record.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 2
+
+
+async def test_coordinator_reconcile_does_not_swallow_transport_errors(
+    hass: HomeAssistant,
+) -> None:
+    """Transport and auth errors propagate out of the reconcile wrapper."""
+    entry = await _setup_entry_for_reconcile_tests(hass)
+    coordinator = entry.runtime_data.coordinator
+    errors = [
+        FirewallaAuthError("bad credentials"),
+        FirewallaLocalRuntimeNotReadyError("HTTP 412"),
+        FirewallaApiError("boom"),
+        ConfigEntryAuthFailed("reauth"),
+        UpdateFailed("failed"),
+    ]
+    for error in errors:
+        with pytest.raises(type(error)):
+            coordinator._reconcile_devices_safely(Mock(side_effect=error))
+    assert coordinator._reconcile_error_logged is False
+
+
+async def test_coordinator_reconcile_without_managers_succeeds(
+    hass: HomeAssistant,
+) -> None:
+    """A refresh with detached managers skips reconciliation cleanly."""
+    entry = await _setup_entry_for_reconcile_tests(hass)
+    coordinator = entry.runtime_data.coordinator
+    wireless_manager = coordinator.wireless_manager
+    integration_manager = coordinator.integration_manager
+    coordinator.wireless_manager = None
+    coordinator.integration_manager = None
+    try:
+        with (
+            patch(
+                "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+                new=AsyncMock(return_value=_mock_runtime_payload()),
+            ),
+            patch(
+                "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+                return_value=_mock_snapshot(),
+            ),
+        ):
+            await coordinator.async_refresh()
+            assert coordinator.last_update_success is True
+    finally:
+        coordinator.wireless_manager = wireless_manager
+        coordinator.integration_manager = integration_manager
+
+
+async def test_coordinator_primary_macs_path_without_wireless_manager(
+    hass: HomeAssistant,
+) -> None:
+    """Without a wireless manager the primary-MAC path is contained too."""
+    entry = await _setup_entry_for_reconcile_tests(hass)
+    runtime_data = entry.runtime_data
+    wireless_manager = runtime_data.coordinator.wireless_manager
+    runtime_data.coordinator.wireless_manager = None
+    try:
+        with (
+            patch(
+                "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+                new=AsyncMock(return_value=_mock_runtime_payload()),
+            ),
+            patch(
+                "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+                return_value=_mock_snapshot(),
+            ),
+            patch.object(
+                runtime_data.integration_manager,
+                "async_reconcile_primary_device_macs",
+                side_effect=RuntimeError("registry boom"),
+            ),
+        ):
+            await runtime_data.coordinator.async_refresh()
+            assert runtime_data.coordinator.last_update_success is True
+            assert runtime_data.coordinator.data is not None
+    finally:
+        runtime_data.coordinator.wireless_manager = wireless_manager
+
+
+async def test_reconcile_after_unload_does_not_raise(
+    hass: HomeAssistant,
+) -> None:
+    """Direct reconciles stay safe after the entry unloads."""
+    entry = await _setup_entry_for_reconcile_tests(hass)
+    manager = entry.runtime_data.integration_manager
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    manager.async_reconcile_primary_device_macs()
+    manager.async_reconcile_ap_devices((), prune=False)
+    manager.async_reconcile_ap_devices((), prune=True)
+
+
+async def test_coordinator_refresh_auth_error_reauths_immediately(
+    hass: HomeAssistant,
+) -> None:
+    """An ordinary auth error during refresh reauthenticates at once."""
+    entry = await _setup_entry_for_reconcile_tests(hass)
+    coordinator = entry.runtime_data.coordinator
+    with (
+        patch.object(
+            coordinator.client,
+            "async_get_runtime_init_payload",
+            AsyncMock(side_effect=FirewallaAuthError("bad credentials")),
+        ),
+        patch.object(
+            coordinator.client,
+            "build_runtime_snapshot",
+            return_value=_mock_snapshot(),
+        ),
+    ):
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+    assert isinstance(coordinator.last_exception, ConfigEntryAuthFailed)
+    reauth_flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert [flow["context"]["source"] for flow in reauth_flows] == [SOURCE_REAUTH]
+
+
+async def test_setup_retries_stay_retry_until_rejection_threshold(
+    hass: HomeAssistant,
+) -> None:
+    """Repeated 412 setup retries wait for the 15-minute reauth threshold."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+    )
+    entry.add_to_hass(hass)
+    rejection = FirewallaLocalRuntimeNotReadyError(
+        "Firewalla local runtime did not accept the pairing credentials: "
+        'HTTP 412: {"error":{}}'
+    )
+    rejection_started = datetime(2026, 12, 1, tzinfo=UTC)
+    clock = {"now": rejection_started}
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(side_effect=rejection),
+        ),
+        patch(
+            "custom_components.firewalla_local.coordinator.dt_util.utcnow",
+            side_effect=lambda: clock["now"],
+        ),
+    ):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+        assert entry.state is ConfigEntryState.SETUP_RETRY
+
+        for minutes in (5, 10, 14):
+            clock["now"] = rejection_started + timedelta(minutes=minutes)
+            await entry.async_setup_locked(hass)
+            await hass.async_block_till_done()
+            assert entry.state is ConfigEntryState.SETUP_RETRY
+        assert hass.config_entries.flow.async_progress_by_handler(DOMAIN) == []
+
+        clock["now"] = rejection_started + timedelta(minutes=15)
+        await entry.async_setup_locked(hass)
+        await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    reauth_flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert [flow["context"]["source"] for flow in reauth_flows] == [SOURCE_REAUTH]
