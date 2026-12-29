@@ -783,3 +783,87 @@ async def test_device_tracker_declares_tracked_client_device_info(
 
     tracker = FirewallaDeviceTracker(entry, "AA:BB:CC:DD:EE:FF")
     assert tracker._attr_device_info == expected_device_info
+
+
+async def test_mac_only_and_foreign_devices_survive_tracked_prune(
+    hass: HomeAssistant,
+) -> None:
+    """Tracked-client pruning never touches MAC-only, AP or foreign devices."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={
+            CONF_DEVICE_TRACKERS: ["AA:BB:CC:DD:EE:FF"],
+        },
+    )
+    entry.add_to_hass(hass)
+    device_registry = dr.async_get(hass)
+    mac_only = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        connections={(dr.CONNECTION_NETWORK_MAC, "02:00:00:00:aa:01")},
+        name="MAC Only",
+    )
+    ap_device = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "license-123_ap_02:00:00:00:01:01")},
+        name="Lab AP",
+    )
+    foreign_entry = MockConfigEntry(domain="upnp", unique_id="foreign-upnp")
+    foreign_entry.add_to_hass(hass)
+    foreign_device = device_registry.async_get_or_create(
+        config_entry_id=foreign_entry.entry_id,
+        identifiers={("upnp", "wan-gateway")},
+    )
+
+    snapshot = _snapshot_with_hosts(
+        FirewallaHostRuntime(
+            mac="AA:BB:CC:DD:EE:FF",
+            host_name="Kaden Phone",
+            ip_address="192.168.200.25",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=None,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+        _box_host(),
+    )
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert _tracked_client_device(hass, entry, "AA:BB:CC:DD:EE:FF") is not None
+    # Devices outside the tracked-client family survive its prune loop even
+    # though none of them carry an expected tracked identifier.
+    assert device_registry.async_get(mac_only.id) is not None
+    assert device_registry.async_get(ap_device.id) is not None
+    assert device_registry.async_get(foreign_device.id) is not None
+
+    # The tracked device itself links to the primary via the parent helper.
+    router_device = async_get_entry_device(
+        dr.async_get(hass), (DOMAIN, "license-123"), entry.entry_id
+    )
+    tracked = _tracked_client_device(hass, entry, "AA:BB:CC:DD:EE:FF")
+    assert router_device is not None
+    assert tracked is not None
+    assert tracked.via_device_id == router_device.id

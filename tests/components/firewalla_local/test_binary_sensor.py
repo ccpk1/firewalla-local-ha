@@ -4731,3 +4731,53 @@ async def test_invalid_only_block_windows_publish_unknown_counts(
     }
     inbound = alarm_state.attributes[ATTR_ALARM_BLOCKED_INBOUND_TODAY]
     assert inbound["count"] is None
+
+
+def _ap_status_entity(hass: HomeAssistant, asset_id: str):
+    """Return the AP/switch status entity object for one asset."""
+    entity_comp = hass.data["entity_components"]["binary_sensor"]
+    for entity in entity_comp.entities:
+        if entity.unique_id.endswith(f"_ap_{asset_id}_system_status_binary_sensor"):
+            return entity
+    raise AssertionError(f"no status entity for asset {asset_id}")
+
+
+async def test_ap_and_switch_device_info_has_no_connections(
+    hass: HomeAssistant,
+) -> None:
+    """Status anchors identify by device ID only; MACs never bypass checks."""
+    payload = _ap_live_payload()
+    network_config = payload["networkConfig"]
+    assert isinstance(network_config, dict)
+    network_config["apc"] = {
+        "assets": {
+            "02:00:00:00:01:01": {
+                "model": "fwap-D",
+                "sysConfig": {"name": "Main Floor"},
+            }
+        }
+    }
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    manager = entry.runtime_data.integration_manager
+    entity = _ap_status_entity(hass, "02:00:00:00:01:01")
+    info = dict(entity.device_info)
+    assert info["identifiers"] == {
+        manager.build_ap_device_identifier("02:00:00:00:01:01")
+    }
+    # The live MAC (02:00:00:00:01:01 asset, live 02:00:00:00:01:01) joins
+    # through guarded reconciliation, never through device_info.
+    assert "connections" not in info

@@ -23,13 +23,18 @@ from ..const import (
     ENTITY_SUFFIX_DEVICE_TRACKER,
     ENTITY_SUFFIX_SENSOR,
     ENTITY_SUFFIX_SWITCH,
+    LOGGER,
     MANUFACTURER,
     PLATFORM_BINARY_SENSOR,
     PLATFORM_DEVICE_TRACKER,
     PLATFORM_SENSOR,
     PLATFORM_SWITCH,
 )
-from ..helpers.device_registry import via_device_kwargs
+from ..helpers.device_registry import (
+    async_remove_entry_device,
+    find_other_device_with_connection,
+    via_device_kwargs,
+)
 from ..models import (
     FirewallaApplianceIdentityInput,
     FirewallaApplianceRuntimeInput,
@@ -253,6 +258,17 @@ def _interface_port_number(interface_name: str | None) -> int:
 
 
 _MAX_INTERFACE_PORT: Final = 1 << 30
+_MAC_RE: Final = re.compile(r"^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$")
+
+
+def _valid_formatted_mac(value: str | None) -> str | None:
+    """Return a formatted lowercase MAC address if valid, else None."""
+    if not value:
+        return None
+    formatted = dr.format_mac(value.strip())
+    if _MAC_RE.fullmatch(formatted):
+        return formatted
+    return None
 
 
 class FirewallaIntegrationManager(FirewallaBaseManager):
@@ -295,6 +311,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         self._security_cache: _SecuritySummaries | None = None
         self._security_cache_payload: object = None
         self._security_cache_hosts: tuple[FirewallaHostRuntime, ...] | None = None
+        self._logged_skipped_macs: set[tuple[str, str]] = set()
 
     def handle_refresh(self, snapshot: FirewallaRuntimeSnapshot) -> None:
         """Shape manager-owned appliance views from one refresh snapshot."""
@@ -3259,6 +3276,64 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             sw_version=system_info.software_version,
         )
 
+    def async_reconcile_primary_device_macs(
+        self,
+        router_device: dr.DeviceEntry | None = None,
+    ) -> None:
+        """Ensure the primary Firewalla device carries its physical port MACs.
+
+        On the single-entry device model (Home Assistant 2026.10+), connections
+        are unique per config entry, so adding physical port MACs cannot merge
+        with or collide against another integration's device. On older
+        multi-entry Core, keep existing behavior untouched.
+        """
+        if not hasattr(dr.DeviceEntry, "config_entry_id"):
+            return
+
+        if router_device is None:
+            router_device = self.async_ensure_primary_device()
+
+        candidate_connections: set[tuple[str, str]] = set()
+        for port_state in self.get_system_ports().values():
+            formatted_mac = _valid_formatted_mac(port_state.mac)
+            if formatted_mac is not None:
+                candidate_connections.add((dr.CONNECTION_NETWORK_MAC, formatted_mac))
+
+        missing_connections = candidate_connections - router_device.connections
+        if not missing_connections:
+            return
+
+        device_registry = dr.async_get(self.coordinator.hass)
+        connections_to_add: set[tuple[str, str]] = set()
+        for connection in sorted(missing_connections):
+            existing = find_other_device_with_connection(
+                device_registry,
+                connection,
+                router_device.id,
+                config_entry_id=self.entry.entry_id,
+            )
+            if existing is not None:
+                mac = connection[1]
+                key = ("primary", mac)
+                if key not in self._logged_skipped_macs:
+                    self._logged_skipped_macs.add(key)
+                    LOGGER.debug(
+                        "Skipping MAC connection %s for primary Firewalla device; "
+                        "already owned by device %s",
+                        mac,
+                        existing.id,
+                    )
+                continue
+            connections_to_add.add(connection)
+
+        if not connections_to_add:
+            return
+
+        device_registry.async_update_device(
+            router_device.id,
+            new_connections={*router_device.connections, *connections_to_add},
+        )
+
     def async_reconcile_tracked_client_devices(
         self,
         selected_macs: tuple[str, ...],
@@ -3299,6 +3374,8 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                     ),
                 )
 
+        entry_key = self.entry.unique_id or self.entry.data[CONF_LICENSE]
+        tracked_client_prefix = f"{entry_key}_tracked_client_"
         for device in dr.async_entries_for_config_entry(
             device_registry, self.entry.entry_id
         ):
@@ -3308,15 +3385,20 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 identifier in expected_identifiers for identifier in device.identifiers
             ):
                 continue
-            if any(
+            # Only prune tracked-client devices owned by this reconciler;
+            # AP/switch devices belong to the AP reconciler and any foreign
+            # device linked via ScannerEntity is never touched here.
+            if not any(
                 identifier[0] == DOMAIN
-                and identifier[1].startswith(
-                    f"{self.entry.unique_id or self.entry.data[CONF_LICENSE]}_ap_"
-                )
+                and identifier[1].startswith(tracked_client_prefix)
                 for identifier in device.identifiers
             ):
                 continue
-            device_registry.async_remove_device(device.id)
+            async_remove_entry_device(
+                device_registry,
+                device.id,
+                self.entry.entry_id,
+            )
 
     def build_ap_device_identifier(self, asset_id: str) -> tuple[str, str]:
         """Build the stable identifier for one AP7 access-point device."""
@@ -3337,13 +3419,24 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
     def async_reconcile_ap_devices(
         self,
         access_points: tuple[FirewallaAccessPoint, ...],
+        *,
+        prune: bool = True,
     ) -> None:
-        """Create, update, and prune AP7 access-point devices."""
+        """Create, update, and optionally prune AP7 access-point devices.
+
+        AP and switch MACs join their device through guarded reconciliation
+        only, never through entity ``device_info``: a connection already
+        claimed by another device is skipped, never stolen, merged or
+        reassigned.
+        """
         device_registry = dr.async_get(self.coordinator.hass)
         router_device = self.async_ensure_primary_device()
+        self.async_reconcile_primary_device_macs(router_device)
         expected_identifiers = {
             self.build_ap_device_identifier(ap.asset_id) for ap in access_points
         }
+
+        wireless_manager = self.coordinator.wireless_manager
 
         for ap in access_points:
             device_name = self._build_ap_device_name(ap)
@@ -3360,7 +3453,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             )
 
             if device.name_by_user is None and device.name != device_name:
-                device_registry.async_update_device(
+                updated_device = device_registry.async_update_device(
                     device.id,
                     name=device_name,
                     manufacturer=MANUFACTURER,
@@ -3370,20 +3463,58 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                         router_device.id, self.build_primary_device_identifier()
                     ),
                 )
+                if updated_device is not None:
+                    device = updated_device
 
-        # Prune devices not owned by this reconciler. Each device family
-        # (tracked-client, AP) must explicitly skip the others to avoid
-        # cross-family removal. If a new device family is added, both
-        # prune loops (here and in async_reconcile_tracked_client_devices)
-        # must be updated to skip it. Without a confirmed APC asset
-        # inventory nothing is pruned: an absent asset may be a degraded
-        # payload rather than a retirement.
-        wireless_manager = self.coordinator.wireless_manager
+            asset_mac = _valid_formatted_mac(ap.asset_id)
+            if (
+                asset_mac is None
+                and wireless_manager is not None
+                and (live := wireless_manager.get_access_point_live(ap.asset_id))
+                is not None
+            ):
+                asset_mac = _valid_formatted_mac(live.mac)
+
+            if asset_mac is not None:
+                connection = (dr.CONNECTION_NETWORK_MAC, asset_mac)
+                if connection not in device.connections:
+                    existing = find_other_device_with_connection(
+                        device_registry,
+                        connection,
+                        device.id,
+                        config_entry_id=self.entry.entry_id,
+                    )
+                    if existing is not None:
+                        key = ("asset", asset_mac)
+                        if key not in self._logged_skipped_macs:
+                            self._logged_skipped_macs.add(key)
+                            LOGGER.debug(
+                                "Skipping MAC connection for Firewalla asset %s; "
+                                "already owned by device %s",
+                                ap.asset_id,
+                                existing.id,
+                            )
+                    else:
+                        device_registry.async_update_device(
+                            device.id,
+                            new_connections={*device.connections, connection},
+                        )
+
+        if not prune:
+            return
+
+        # Only prune AP/switch devices owned by this entry; leave the primary
+        # box device, tracked-client devices, and any foreign devices
+        # untouched. Without a confirmed APC asset inventory nothing is
+        # pruned: an absent asset may be a degraded payload rather than a
+        # retirement.
         if (
             wireless_manager is None
             or not wireless_manager.has_authoritative_apc_assets
         ):
             return
+        entry_key = self.entry.unique_id or self.entry.data[CONF_LICENSE]
+        ap_prefix = f"{entry_key}_ap_"
         for device in dr.async_entries_for_config_entry(
             device_registry, self.entry.entry_id
         ):
@@ -3393,15 +3524,16 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 identifier in expected_identifiers for identifier in device.identifiers
             ):
                 continue
-            entry_key = self.entry.unique_id or self.entry.data[CONF_LICENSE]
-            tracked_client_prefix = f"{entry_key}_tracked_client_"
-            if any(
-                identifier[0] == DOMAIN
-                and identifier[1].startswith(tracked_client_prefix)
+            if not any(
+                identifier[0] == DOMAIN and identifier[1].startswith(ap_prefix)
                 for identifier in device.identifiers
             ):
                 continue
-            device_registry.async_remove_device(device.id)
+            async_remove_entry_device(
+                device_registry,
+                device.id,
+                self.entry.entry_id,
+            )
 
     def build_entity_unique_id(self, *, object_id: str, suffix: str) -> str:
         """Build a multi-instance-safe unique ID for one entity surface."""

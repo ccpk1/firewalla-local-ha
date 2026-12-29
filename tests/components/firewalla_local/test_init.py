@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -90,6 +91,10 @@ from custom_components.firewalla_local.const import (
 )
 from custom_components.firewalla_local.helpers.device_registry import (
     async_get_entry_device,
+    async_get_entry_device_by_connection,
+    async_remove_entry_device,
+    device_belongs_to_entry,
+    find_other_device_with_connection,
 )
 from custom_components.firewalla_local.models import (
     FirewallaAlarm,
@@ -2198,3 +2203,383 @@ async def test_coordinator_finalizes_booted_at_from_completed_refresh(
 
     assert manager.system_status is not None
     assert manager.system_status.booted_at == datetime(2026, 6, 22, 0, 34, tzinfo=UTC)
+
+
+def _device_setup_entry(
+    hass: HomeAssistant,
+    snapshot,
+    options: dict | None = None,
+) -> MockConfigEntry:
+    """Set up one entry with a controlled init payload for device tests."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.0.2.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.0.2.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options=options or {},
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+async def _async_setup_device_entry(hass, entry, get_payload, snapshot) -> None:
+    """Set up an entry with patched client payload and snapshot builders."""
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=get_payload,
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+def test_device_registry_helpers_across_models(hass: HomeAssistant) -> None:
+    """Ownership, collision, lookup and removal helpers honor both models."""
+    single_entry_model = hasattr(dr.DeviceEntry, "config_entry_id")
+
+    assert device_belongs_to_entry(
+        SimpleNamespace(config_entry_id="entry-1"), "entry-1"
+    )
+    assert not device_belongs_to_entry(
+        SimpleNamespace(config_entry_id="entry-2"), "entry-1"
+    )
+    assert device_belongs_to_entry(
+        SimpleNamespace(config_entries={"entry-1", "entry-9"}), "entry-1"
+    )
+    assert not device_belongs_to_entry(
+        SimpleNamespace(config_entries={"entry-9"}), "entry-1"
+    )
+    assert not device_belongs_to_entry(SimpleNamespace(), "entry-1")
+
+    single_entry_model = hasattr(dr.DeviceEntry, "config_entry_id")
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="license-123")
+    entry.add_to_hass(hass)
+    device_registry = dr.async_get(hass)
+    connection = (dr.CONNECTION_NETWORK_MAC, "02:00:00:00:aa:01")
+    other_connection = (dr.CONNECTION_NETWORK_MAC, "02:00:00:00:aa:02")
+    device = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "license-123_tracked_client_02:00:00:00:aa:01")},
+        connections={connection},
+    )
+    other = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "license-123_ap_02:00:00:00:aa:02")},
+    )
+
+    found = async_get_entry_device_by_connection(
+        device_registry, connection, entry.entry_id
+    )
+    assert found is not None
+    assert found.id == device.id
+    assert (
+        async_get_entry_device_by_connection(
+            device_registry,
+            (dr.CONNECTION_NETWORK_MAC, "02:00:00:00:ff:ff"),
+            entry.entry_id,
+        )
+        is None
+    )
+
+    assert (
+        find_other_device_with_connection(
+            device_registry, connection, other.id, config_entry_id=entry.entry_id
+        ).id
+        == device.id
+    )
+    assert (
+        find_other_device_with_connection(
+            device_registry, connection, device.id, config_entry_id=entry.entry_id
+        )
+        is None
+    )
+
+    async_remove_entry_device(device_registry, other.id, entry.entry_id)
+    assert device_registry.async_get(other.id) is None
+
+    # A sole-entry device is gone on both models: single-entry deletes it,
+    # and legacy deletes it once its last entry is unlinked.
+    async_remove_entry_device(device_registry, device.id, entry.entry_id)
+    assert device_registry.async_get(device.id) is None
+
+    if not single_entry_model:
+        # On the shared model a device with another entry is only unlinked,
+        # never deleted; other entries stay intact.
+        shared_entry = MockConfigEntry(domain="upnp", unique_id="foreign-upnp")
+        shared_entry.add_to_hass(hass)
+        shared = device_registry.async_get_or_create(
+            config_entry_id=shared_entry.entry_id,
+            identifiers={(DOMAIN, "license-123_shared")},
+            connections={other_connection},
+        )
+        device_registry.async_update_device(
+            shared.id, add_config_entry_id=entry.entry_id
+        )
+        async_remove_entry_device(device_registry, shared.id, entry.entry_id)
+        reloaded_shared = device_registry.async_get(shared.id)
+        assert reloaded_shared is not None
+        assert entry.entry_id not in reloaded_shared.config_entries
+        assert shared_entry.entry_id in reloaded_shared.config_entries
+        assert other_connection in reloaded_shared.connections
+
+
+async def test_ap_device_mac_collision_skipped_and_logged_once(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A same-entry MAC clash skips the AP connection and logs once."""
+    single_entry_model = hasattr(dr.DeviceEntry, "config_entry_id")
+    entry = _device_setup_entry(hass, _mock_snapshot())
+    device_registry = dr.async_get(hass)
+    device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "license-123_ap_02:00:00:00:10:01")},
+        connections={(dr.CONNECTION_NETWORK_MAC, "02:00:00:00:10:01")},
+        name="Same Entry AP",
+    )
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "nicStates": {
+            "eth0": {"carrier": "1", "address": "02:00:00:00:10:01"},
+            "eth1": {"carrier": "1", "address": "02:00:00:00:10:02"},
+        },
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Clashing AP"},
+                    }
+                }
+            }
+        },
+    }
+    caplog.set_level(logging.DEBUG, logger="custom_components.firewalla_local.const")
+    await _async_setup_device_entry(
+        hass, entry, AsyncMock(return_value=payload), _mock_snapshot()
+    )
+
+    manager = entry.runtime_data.integration_manager
+    ap_device = async_get_entry_device(
+        device_registry,
+        manager.build_ap_device_identifier("02:00:00:00:01:01"),
+        entry.entry_id,
+    )
+    assert ap_device is not None
+    if single_entry_model:
+        # The AP asset MAC is itself; the clashing primary port MAC is
+        # skipped without stealing the pre-existing device's connection.
+        assert ap_device.connections == {
+            (dr.CONNECTION_NETWORK_MAC, "02:00:00:00:01:01")
+        }
+        assert (
+            caplog.text.count(
+                "Skipping MAC connection 02:00:00:00:10:01 for primary Firewalla device"
+            )
+            == 1
+        )
+        caplog.clear()
+        with patch.object(
+            device_registry,
+            "async_update_device",
+            wraps=device_registry.async_update_device,
+        ) as update_spy:
+            await entry.runtime_data.coordinator.async_refresh()
+            await hass.async_block_till_done()
+            assert update_spy.call_count == 0
+        assert "Skipping MAC connection" not in caplog.text
+    else:
+        # The primary port reconcile is a no-op on the shared model, but
+        # the AP's own asset MAC still joins through its guarded path.
+        assert ap_device.connections == {
+            (dr.CONNECTION_NETWORK_MAC, "02:00:00:00:01:01")
+        }
+        assert "for primary Firewalla device" not in caplog.text
+
+
+def _ap_asset_payload(assets: dict[str, object], **extra: object) -> dict[str, object]:
+    """Return an init payload with authoritative APC assets plus extras."""
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {"apc": {"assets": assets}},
+    }
+    payload.update(extra)
+    return payload
+
+
+async def test_ap_devices_prune_only_ap_family(
+    hass: HomeAssistant,
+) -> None:
+    """Setup prune removes only retired AP devices, never other families."""
+    foreign_entry = MockConfigEntry(domain="upnp", unique_id="foreign-upnp")
+    foreign_entry.add_to_hass(hass)
+    device_registry = dr.async_get(hass)
+    foreign_device = device_registry.async_get_or_create(
+        config_entry_id=foreign_entry.entry_id,
+        identifiers={("upnp", "wan-gateway")},
+        connections={(dr.CONNECTION_NETWORK_MAC, "02:00:00:00:cc:01")},
+    )
+    entry = _device_setup_entry(
+        hass,
+        _mock_snapshot(),
+        options={CONF_DEVICE_TRACKERS: ["AA:BB:CC:DD:EE:FF"]},
+    )
+    stale_ap = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "license-123_ap_02:00:00:00:09:09")},
+        name="Retired AP",
+    )
+    payload = _ap_asset_payload(
+        {
+            "02:00:00:00:01:01": {
+                "model": "fwap-D",
+                "sysConfig": {"name": "Lab AP"},
+            }
+        }
+    )
+    await _async_setup_device_entry(
+        hass, entry, AsyncMock(return_value=payload), _mock_snapshot()
+    )
+
+    manager = entry.runtime_data.integration_manager
+    assert (
+        async_get_entry_device(
+            device_registry,
+            manager.build_ap_device_identifier("02:00:00:00:01:01"),
+            entry.entry_id,
+        )
+        is not None
+    )
+    # The stale AP device was sole-entry, so it is gone on both models:
+    # single-entry deletes it, legacy deletes it with its last entry.
+    assert device_registry.async_get(stale_ap.id) is None
+    # The selected tracked-client device is created by its own reconciler
+    # and survives the AP prune loop.
+    tracked_device = async_get_entry_device(
+        device_registry,
+        manager.build_tracked_client_device_identifier("AA:BB:CC:DD:EE:FF"),
+        entry.entry_id,
+    )
+    assert tracked_device is not None
+    assert device_registry.async_get(foreign_device.id) is not None
+    # The surviving AP device carries its asset MAC on the single-entry
+    # model without touching any other device.
+    ap_device = async_get_entry_device(
+        device_registry,
+        manager.build_ap_device_identifier("02:00:00:00:01:01"),
+        entry.entry_id,
+    )
+    assert ap_device is not None
+    # The AP's own asset MAC joins through the guarded path on both models;
+    # only primary port MACs are single-entry-gated.
+    assert ap_device.connections == {(dr.CONNECTION_NETWORK_MAC, "02:00:00:00:01:01")}
+
+
+async def test_tracked_client_prune_keeps_ap_and_foreign_devices(
+    hass: HomeAssistant,
+) -> None:
+    """Deselecting a tracker removes only its client device, linked to parent."""
+    foreign_entry = MockConfigEntry(domain="upnp", unique_id="foreign-upnp")
+    foreign_entry.add_to_hass(hass)
+    device_registry = dr.async_get(hass)
+    foreign_device = device_registry.async_get_or_create(
+        config_entry_id=foreign_entry.entry_id,
+        identifiers={("upnp", "wan-gateway")},
+    )
+    tracked_mac = "AA:BB:CC:DD:EE:FF"
+    snapshot = FirewallaRuntimeSnapshot(
+        appliance_identity=FirewallaApplianceIdentityInput(
+            host="192.0.2.1",
+            group_name="Firewalla",
+            device_name=None,
+            model="gold",
+            serial_number="serial-123",
+            software_version="1.0.0",
+        ),
+        appliance_runtime=FirewallaApplianceRuntimeInput(),
+        policy_rules=(),
+        exception_rule_count=0,
+        hosts=(
+            FirewallaHostRuntime(
+                mac=tracked_mac,
+                host_name="Kaden Phone",
+                ip_address="192.0.2.25",
+                group_name=None,
+                network_name=None,
+                connection_type=None,
+                last_active=None,
+                download_bytes=None,
+                upload_bytes=None,
+                stale=False,
+            ),
+        ),
+    )
+    entry = _device_setup_entry(
+        hass,
+        snapshot,
+        options={CONF_DEVICE_TRACKERS: [tracked_mac]},
+    )
+    payload = _ap_asset_payload(
+        {
+            "02:00:00:00:01:01": {
+                "model": "fwap-D",
+                "sysConfig": {"name": "Lab AP"},
+            }
+        }
+    )
+    await _async_setup_device_entry(
+        hass, entry, AsyncMock(return_value=payload), snapshot
+    )
+
+    manager = entry.runtime_data.integration_manager
+    router_device = async_get_entry_device(
+        device_registry, (DOMAIN, "license-123"), entry.entry_id
+    )
+    assert router_device is not None
+    client_identifier = manager.build_tracked_client_device_identifier(tracked_mac)
+    tracked_device = async_get_entry_device(
+        device_registry, client_identifier, entry.entry_id
+    )
+    assert tracked_device is not None
+    # The tracked device stays parented through the versioned helper kwargs
+    # (HA resolves the legacy via_device input to a via_device_id link).
+    assert tracked_device.via_device_id == router_device.id
+    ap_device = async_get_entry_device(
+        device_registry,
+        manager.build_ap_device_identifier("02:00:00:00:01:01"),
+        entry.entry_id,
+    )
+    assert ap_device is not None
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        hass.config_entries.async_update_entry(
+            entry, options={CONF_DEVICE_TRACKERS: []}
+        )
+        await hass.async_block_till_done()
+
+    # The deselected tracked device was sole-entry, so it is gone on both
+    # models; the AP, primary and foreign devices all survive.
+    assert device_registry.async_get(tracked_device.id) is None
+    assert device_registry.async_get(ap_device.id) is not None
+    assert device_registry.async_get(router_device.id) is not None
+    assert device_registry.async_get(foreign_device.id) is not None

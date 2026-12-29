@@ -3038,3 +3038,154 @@ def test_security_summaries_share_one_build_per_payload() -> None:
         )
         manager.get_weak_password_summary()
         assert weak_spy.call_count == 2
+
+
+def _device_test_manager(
+    hass,
+    payload: dict,
+    *,
+    authoritative_apc: bool = True,
+) -> FirewallaIntegrationManager:
+    """Return an integration manager wired to the real device registry."""
+    from homeassistant.core import HomeAssistant
+
+    assert isinstance(hass, HomeAssistant)
+    coordinator = _StubCoordinator(data=_talker_snapshot(), hass=hass)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        data={CONF_LICENSE: "license-123"},
+    )
+    entry.add_to_hass(hass)
+    manager = FirewallaIntegrationManager(coordinator, entry, MagicMock())
+    coordinator.last_init_payload = dict(payload)
+    coordinator.wireless_manager = SimpleNamespace(
+        has_authoritative_apc_assets=authoritative_apc,
+        get_access_point_live=lambda _asset_id: None,
+    )
+    return manager
+
+
+def test_ap_reconcile_prune_flag_controls_deletion(hass) -> None:
+    """Prune removes only retired AP devices; prune=False never deletes."""
+    from homeassistant.helpers import device_registry as dr
+
+    manager = _device_test_manager(
+        hass,
+        {"networkConfig": {"apc": {"assets": {"02:00:00:00:01:01": {}}}}},
+    )
+    device_registry = dr.async_get(hass)
+    stale = device_registry.async_get_or_create(
+        config_entry_id=manager.entry.entry_id,
+        identifiers={(DOMAIN, "license-123_ap_02:00:00:00:09:09")},
+        name="Retired AP",
+    )
+    ap = SimpleNamespace(asset_id="02:00:00:00:01:01", name="Lab AP", model="fwap-D")
+
+    manager.async_reconcile_ap_devices((ap,), prune=False)
+    assert device_registry.async_get(stale.id) is not None
+
+    manager.async_reconcile_ap_devices((ap,), prune=True)
+    assert device_registry.async_get(stale.id) is None
+    kept = device_registry.async_get(
+        next(
+            device.id
+            for device in dr.async_entries_for_config_entry(
+                device_registry, manager.entry.entry_id
+            )
+            if manager.build_ap_device_identifier(ap.asset_id) in device.identifiers
+        )
+    )
+    assert kept is not None
+
+
+def test_ap_reconcile_skips_prune_without_authoritative_inventory(hass) -> None:
+    """Missing APC inventory blocks all pruning, even when requested."""
+    from homeassistant.helpers import device_registry as dr
+
+    manager = _device_test_manager(hass, {}, authoritative_apc=False)
+    device_registry = dr.async_get(hass)
+    stale = device_registry.async_get_or_create(
+        config_entry_id=manager.entry.entry_id,
+        identifiers={(DOMAIN, "license-123_ap_02:00:00:00:09:09")},
+        name="Retired AP",
+    )
+
+    ap = SimpleNamespace(asset_id="02:00:00:00:01:01", name="Lab AP", model="fwap-D")
+    manager.async_reconcile_ap_devices((ap,), prune=True)
+    assert device_registry.async_get(stale.id) is not None
+
+
+def test_primary_device_macs_additive_and_collision_safe(hass) -> None:
+    """Port MACs union in; collisions and invalid values never join."""
+    from homeassistant.helpers import device_registry as dr
+
+    single_entry_model = hasattr(dr.DeviceEntry, "config_entry_id")
+    manager = _device_test_manager(
+        hass,
+        {
+            "nicStates": {
+                "eth0": {"address": "02:00:00:00:10:01"},
+                "eth1": {"address": "not-a-mac"},
+                "eth2": {},
+            }
+        },
+    )
+    device_registry = dr.async_get(hass)
+    other = device_registry.async_get_or_create(
+        config_entry_id=manager.entry.entry_id,
+        identifiers={(DOMAIN, "other-device")},
+        connections={(dr.CONNECTION_NETWORK_MAC, "02:00:00:00:10:01")},
+    )
+    router = manager.async_ensure_primary_device()
+
+    manager.async_reconcile_primary_device_macs(router)
+    reloaded = device_registry.async_get(router.id)
+    assert reloaded is not None
+    if not single_entry_model:
+        # The shared model leaves existing behavior untouched: no port
+        # MACs ever join the primary device.
+        assert reloaded.connections == set()
+        assert device_registry.async_get(other.id) is not None
+        return
+    # Same-entry clash: the MAC stays with the other device only.
+    assert reloaded.connections == set()
+    assert device_registry.async_get(other.id) is not None
+
+    device_registry.async_update_device(
+        other.id,
+        new_connections=set(other.connections)
+        - {(dr.CONNECTION_NETWORK_MAC, "02:00:00:00:10:01")},
+    )
+    manager.async_reconcile_primary_device_macs()
+    reloaded = device_registry.async_get(router.id)
+    assert reloaded is not None
+    assert reloaded.connections == {(dr.CONNECTION_NETWORK_MAC, "02:00:00:00:10:01")}
+
+
+def test_ap_reconcile_preserves_user_customized_names(hass) -> None:
+    """A user-renamed AP device keeps its name while MACs still join."""
+    from homeassistant.helpers import device_registry as dr
+
+    manager = _device_test_manager(
+        hass,
+        {"networkConfig": {"apc": {"assets": {"02:00:00:00:01:01": {}}}}},
+    )
+    device_registry = dr.async_get(hass)
+    device = device_registry.async_get_or_create(
+        config_entry_id=manager.entry.entry_id,
+        identifiers={manager.build_ap_device_identifier("02:00:00:00:01:01")},
+        name="Lab AP",
+    )
+    device_registry.async_update_device(device.id, name_by_user="My AP")
+
+    ap = SimpleNamespace(
+        asset_id="02:00:00:00:01:01", name="Renamed AP", model="fwap-D"
+    )
+    manager.async_reconcile_ap_devices((ap,), prune=False)
+
+    reloaded = device_registry.async_get(device.id)
+    assert reloaded is not None
+    # The user override wins for display even though the reconcile pass ran.
+    assert reloaded.name_by_user == "My AP"
+    assert reloaded.connections == {(dr.CONNECTION_NETWORK_MAC, "02:00:00:00:01:01")}
