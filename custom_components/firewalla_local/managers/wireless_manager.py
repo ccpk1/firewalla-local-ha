@@ -749,6 +749,10 @@ class FirewallaWirelessManager(FirewallaBaseManager):
             stripped_key = raw_port_key.strip()
             if not stripped_key.isascii() or not stripped_key.isdigit():
                 continue
+            if len(stripped_key) > 10:
+                # Absurdly long digit strings are not port numbers, and int()
+                # refuses thousands of digits outright: skip them as unknown.
+                continue
             port_num = int(stripped_key)
             raw_app = raw_port_value.get(_RAW_APP_KEY)
             lan_uid = (

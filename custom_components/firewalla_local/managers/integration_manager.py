@@ -13,6 +13,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_registry import RegistryEntryDisabler
+from homeassistant.util import dt as dt_util
 
 from ..api.exceptions import FirewallaApiError
 from ..const import (
@@ -230,6 +231,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         self._internet_quality_samples: tuple[FirewallaInternetQualitySample, ...] = ()
         self._network_names_by_uuid: dict[str, str] | None = None
         self._network_names_cache_data: FirewallaRuntimeSnapshot | None = None
+        self._booted_at: datetime | None = None
 
     def handle_refresh(self, snapshot: FirewallaRuntimeSnapshot) -> None:
         """Shape manager-owned appliance views from one refresh snapshot."""
@@ -956,6 +958,36 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             )
         return ports
 
+    def _build_booted_at(self, uptime_seconds: int | None) -> datetime | None:
+        """Stabilize the box boot time once per refresh, rounded to the minute.
+
+        Uses the current refresh time minus valid uptime. The previous valid
+        instant is held when a new candidate jitters by at most 60 seconds so
+        the published time does not flap between polls; missing or invalid
+        uptime resets the hold. Entity properties only read the result.
+        """
+        reference_at = dt_util.utcnow()
+        if uptime_seconds is None or uptime_seconds < 0:
+            self._booted_at = None
+            return None
+        boot_epoch = reference_at.timestamp() - uptime_seconds
+        if boot_epoch <= 0:
+            self._booted_at = None
+            return None
+        rounded_epoch = round(boot_epoch / 60) * 60
+        try:
+            candidate = datetime.fromtimestamp(rounded_epoch, tz=UTC)
+        except (OverflowError, OSError, ValueError):
+            self._booted_at = None
+            return None
+        if (
+            self._booted_at is not None
+            and abs((candidate - self._booted_at).total_seconds()) <= 60
+        ):
+            return self._booted_at
+        self._booted_at = candidate
+        return candidate
+
     def _build_system_status(
         self, appliance_runtime: FirewallaApplianceRuntimeInput
     ) -> FirewallaSystemStatus:
@@ -985,6 +1017,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             memory_free_mb=self._build_memory_free_mb(appliance_runtime),
             uptime_seconds=appliance_runtime.uptime_seconds,
             fan_speed_rpm=fan_speed_rpm,
+            booted_at=self._build_booted_at(appliance_runtime.uptime_seconds),
             disk_usage_percent_by_mount=self._build_disk_usage_percent_by_mount(
                 appliance_runtime.disk_usages
             ),

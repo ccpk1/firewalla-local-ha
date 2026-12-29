@@ -153,6 +153,10 @@ from custom_components.firewalla_local.const import (
     DOMAIN,
     TRANS_KEY_PURPOSE_WATCHED_DEVICE_CONNECTIVITY,
 )
+from custom_components.firewalla_local.helpers.attribute_budget import (
+    ATTRIBUTE_BUDGET_BYTES,
+    measure_bytes,
+)
 from custom_components.firewalla_local.helpers.device_registry import (
     async_get_entry_device,
 )
@@ -3740,3 +3744,131 @@ async def test_system_status_zero_fan_speed_is_data(
     state = _binary_sensor_state_for_unique_suffix(hass, "_system_status_binary_sensor")
     assert state is not None
     assert state.attributes[ATTR_SYSTEM_FAN_SPEED_RPM] == 0
+
+
+async def test_switch_long_network_label_truncates_with_marker(
+    hass: HomeAssistant,
+) -> None:
+    """Test a 129-byte network label truncates to the bound and marks."""
+    entry = _setup_entry(hass)
+    payload = _switch_payload()
+    network_config = payload["networkConfig"]
+    assert isinstance(network_config, dict)
+    interface = network_config["interface"]
+    assert isinstance(interface, dict)
+    vlan = interface["vlan"]
+    assert isinstance(vlan, dict)
+    bond = vlan["bond0.10"]
+    assert isinstance(bond, dict)
+    meta = bond["meta"]
+    assert isinstance(meta, dict)
+    meta["name"] = "y" * 129
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _binary_sensor_state_for_unique_suffix(
+        hass, "_ap_02:00:00:00:02:01_system_status_binary_sensor"
+    )
+    assert state is not None
+    network = state.attributes[ATTR_SWITCH_PORTS]["1"]["network"]
+    assert isinstance(network, str)
+    assert len(network.encode("utf-8")) <= 128
+    assert len("y" * 129) > 128
+    assert state.attributes[ATTR_DETAILS_TRUNCATED] is True
+
+
+async def test_ap_long_interface_identifier_skips_with_marker(
+    hass: HomeAssistant,
+) -> None:
+    """Test a 129-byte AP interface identifier is skipped, not shortened."""
+    entry = _setup_entry(hass)
+    payload = _ap_live_payload()
+    assets = payload["assets"]
+    assert isinstance(assets, dict)
+    live = assets["20:6D:31:71:1D:D0"]
+    assert isinstance(live, dict)
+    eths = live["eths"]
+    assert isinstance(eths, dict)
+    eths["e" * 129] = {"connected": True, "linkState": "up", "linkSpeed": 2500}
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _binary_sensor_state_for_unique_suffix(
+        hass, "_ap_20:6D:31:71:1D:D0_system_status_binary_sensor"
+    )
+    assert state is not None
+    assert "e" * 129 not in state.attributes[ATTR_AP_PORTS]
+    assert set(state.attributes[ATTR_AP_PORTS]) == {"eth0", "eth1"}
+    assert state.attributes[ATTR_DETAILS_TRUNCATED] is True
+
+
+async def test_ap_pre_existing_attributes_survive_oversized_payload(
+    hass: HomeAssistant,
+) -> None:
+    """Test shedding keeps original AP attributes when additions overflow.
+
+    Roughly 11.9 kB of pre-existing telemetry fits once the new additions
+    suppress as one group; original rows publish intact with the marker set.
+    """
+    entry = _setup_entry(hass)
+    payload = _ap_live_payload()
+    assets = payload["assets"]
+    assert isinstance(assets, dict)
+    live = assets["20:6D:31:71:1D:D0"]
+    assert isinstance(live, dict)
+    live["upstreamRSSIs"] = [-55] * 935
+    live["upstreamRxRates"] = [100] * 935
+    live["upstreamTxRates"] = [100] * 935
+    live.pop("eths", None)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _binary_sensor_state_for_unique_suffix(
+        hass, "_ap_20:6D:31:71:1D:D0_system_status_binary_sensor"
+    )
+    assert state is not None
+    assert state.attributes[ATTR_DETAILS_TRUNCATED] is True
+    assert state.attributes[ATTR_AP_UPSTREAM_RSSI] == [-55] * 935
+    assert state.attributes[ATTR_AP_UPSTREAM_RX_RATE] == [100] * 935
+    assert state.attributes[ATTR_AP_UPSTREAM_TX_RATE] == [100] * 935
+    for addition in (
+        ATTR_AP_UPLINK_MAC,
+        ATTR_AP_ACTIVE_CONNECTIONS,
+        ATTR_AP_LOAD_1M,
+        ATTR_AP_PORTS,
+    ):
+        assert addition not in state.attributes
+    assert measure_bytes(dict(state.attributes)) <= ATTRIBUTE_BUDGET_BYTES

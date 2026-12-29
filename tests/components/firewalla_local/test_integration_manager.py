@@ -2296,3 +2296,34 @@ def test_get_network_names_by_uuid_resolves_display_names() -> None:
 
     assert names["lan-uuid-1"] == "Office LAN"
     assert manager.get_network_names_by_uuid() is names
+
+
+def test_booted_at_computed_at_refresh_regardless_of_reads(freezer) -> None:
+    """Test refresh-time boot stabilization never depends on entity reads.
+
+    The stabilized instant is computed once per successful refresh in the
+    manager, so skipping extra_state_attributes on an intervening
+    missing-uptime refresh cannot change the next published value. Entity
+    properties only read the result.
+    """
+    from datetime import UTC, datetime
+
+    freezer.move_to("2026-06-22 01:33:00")
+    manager = _build_manager(_talker_snapshot())
+    first = manager._build_system_status(
+        FirewallaApplianceRuntimeInput(uptime_seconds=3600)
+    )
+    assert first.booted_at == datetime(2026, 6, 22, 0, 33, tzinfo=UTC)
+
+    # Intervening missing-uptime refresh with no entity reads in between.
+    freezer.move_to("2026-06-22 01:33:30")
+    assert (
+        manager._build_system_status(FirewallaApplianceRuntimeInput()).booted_at is None
+    )
+
+    freezer.move_to("2026-06-22 01:34:10")
+    second = manager._build_system_status(
+        FirewallaApplianceRuntimeInput(uptime_seconds=3600)
+    )
+    assert second.booted_at == datetime(2026, 6, 22, 0, 34, tzinfo=UTC)
+    assert second.booted_at != first.booted_at

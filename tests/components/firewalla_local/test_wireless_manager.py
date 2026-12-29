@@ -1099,3 +1099,39 @@ def test_access_point_live_extensions_reject_malformed_values() -> None:
     assert live.last_config_applied is None
     assert live.ports["eth0"].connected is True
     assert live.ports["eth0"].link_speed_mbps is None
+
+
+def test_switch_oversized_digit_port_key_skipped_without_error() -> None:
+    """Test a 4,301-digit port key is skipped instead of raising in int().
+
+    Python refuses converting thousands of digits outright; the parser must
+    skip the absurd key as unknown and keep the valid ports.
+    """
+    manager = _make_manager()
+    manager.handle_refresh(
+        {
+            "networkConfig": {
+                "apc": {
+                    "assets": {
+                        "asset-1": {
+                            "model": "FWSW-B",
+                            "sysConfig": {"name": "Core Switch"},
+                            "switchSysConfig": {
+                                "portSettings": {
+                                    "4" * 4301: {
+                                        "pvid": 10,
+                                        "untagged": [],
+                                        "tagged": [],
+                                    },
+                                    "1": {"pvid": 10, "untagged": [10], "tagged": []},
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+        }
+    )
+
+    (switch,) = manager.get_access_points()
+    assert [setting.port for setting in switch.port_settings] == [1]

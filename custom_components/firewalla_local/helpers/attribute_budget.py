@@ -26,20 +26,33 @@ DEFAULT_LIST_CAP: Final = 20
 #: Bound for new display text, applied at a character boundary.
 DISPLAY_TEXT_BOUND_BYTES: Final = 128
 
-#: One shedding pass: receives a copy of the working dictionary and returns
-#: the shed copy, or an unchanged dictionary when it has nothing left to shed.
-BudgetStep = Callable[[dict[str, Any]], dict[str, Any]]
+#: Fit predicate: receives a candidate dictionary and reports whether it fits
+#: the budget with the truncation marker counted.
+FitCheck = Callable[[Mapping[str, Any]], bool]
+
+#: One shedding pass: receives a copy of the working dictionary plus the fit
+#: predicate, and returns the shed copy, or an unchanged dictionary when it
+#: has nothing left to shed. Converging steps (port prefix selection) shed
+#: everything they can in one call; single-shot steps shed once.
+BudgetStep = Callable[[dict[str, Any], FitCheck], dict[str, Any]]
 
 
 def measure_bytes(attributes: Mapping[str, Any]) -> int:
     """Return the compact-JSON UTF-8 byte size of one attribute dictionary.
 
-    Key order is sorted so repeated polls of the same content measure the
-    same, regardless of the order the payload delivered its maps in.
+    Multibyte text measures as UTF-8, matching the Home Assistant encoder:
+    ``ensure_ascii`` stays off so ``é`` counts two bytes, not six. Key order
+    is sorted so repeated polls of the same content measure the same,
+    regardless of the order the payload delivered its maps in; key order
+    never changes the byte length.
     """
     return len(
         json.dumps(
-            attributes, separators=(",", ":"), sort_keys=True, default=str
+            attributes,
+            separators=(",", ":"),
+            sort_keys=True,
+            default=str,
+            ensure_ascii=False,
         ).encode("utf-8")
     )
 
@@ -71,18 +84,37 @@ def bound_text(
 def drop_trailing_records(ports_key: str) -> BudgetStep:
     """Return a step shedding trailing records of one ports map.
 
-    The numerically- or lexically-last record sheds first, one per
-    application, so repeated passes converge on a fitting dictionary. The
-    surviving records keep their original relative order.
+    The numerically- or lexically-last records shed first via bounded prefix
+    selection: the candidate keys sort once into canonical order and a binary
+    search keeps the largest fitting prefix, so one call converges instead of
+    re-serializing the whole dictionary per dropped record. The surviving
+    records keep their original relative order.
     """
 
-    def _step(attributes: dict[str, Any]) -> dict[str, Any]:
+    def _step(attributes: dict[str, Any], fits: FitCheck) -> dict[str, Any]:
         ports = attributes.get(ports_key)
         if not isinstance(ports, dict) or not ports:
             return attributes
-        victim = max(ports, key=_record_order_key)
-        trimmed = {key: value for key, value in ports.items() if key != victim}
-        return {**attributes, ports_key: trimmed}
+        if fits(attributes):
+            return attributes
+        ordered = sorted(ports, key=_record_order_key)
+        lo, hi = 0, len(ordered)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            candidate = {
+                **attributes,
+                ports_key: {key: ports[key] for key in ordered[:mid]},
+            }
+            if fits(candidate):
+                lo = mid
+            else:
+                hi = mid - 1
+        if lo == len(ordered):
+            return attributes
+        return {
+            **attributes,
+            ports_key: {key: ports[key] for key in ordered[:lo]},
+        }
 
     return _step
 
@@ -115,7 +147,7 @@ def drop_gold_port_extensions(ports_key: str) -> BudgetStep:
     untouched.
     """
 
-    def _step(attributes: dict[str, Any]) -> dict[str, Any]:
+    def _step(attributes: dict[str, Any], _fits: FitCheck) -> dict[str, Any]:
         ports = attributes.get(ports_key)
         if not isinstance(ports, dict):
             return attributes
@@ -147,7 +179,7 @@ def suppress_keys(*keys: str) -> BudgetStep:
     pair is never split: either the whole group publishes or none of it does.
     """
 
-    def _step(attributes: dict[str, Any]) -> dict[str, Any]:
+    def _step(attributes: dict[str, Any], _fits: FitCheck) -> dict[str, Any]:
         if not any(key in attributes for key in keys):
             return attributes
         return {key: value for key, value in attributes.items() if key not in keys}
@@ -163,7 +195,7 @@ def cap_vlan_lists(ports_key: str, limit: int = DEFAULT_LIST_CAP) -> BudgetStep:
     trunks publish complete membership.
     """
 
-    def _step(attributes: dict[str, Any]) -> dict[str, Any]:
+    def _step(attributes: dict[str, Any], _fits: FitCheck) -> dict[str, Any]:
         ports = attributes.get(ports_key)
         if not isinstance(ports, dict):
             return attributes
@@ -192,19 +224,29 @@ def apply_budget(
     steps: tuple[BudgetStep, ...],
     *,
     marker_key: str = TRUNCATION_MARKER,
+    force_truncated: bool = False,
 ) -> dict[str, Any]:
     """Shed detail until one attribute dictionary fits the budget.
 
     Steps run in priority order and repeat until the dictionary (including
     the marker's own bytes) fits or no step sheds anything further. The
-    marker is set only when a step actually shed detail.
+    marker is set when a step shed detail, or whenever ``force_truncated``
+    reports out-of-band truncation (bounded display text, skipped records).
+    A dictionary that already fits with no forced truncation returns
+    untouched and unmarked.
     """
     working = dict(attributes)
-    shed = False
-    while not _fits_with_marker(working, shed, marker_key):
+    if not force_truncated and _fits_with_marker(working, False, marker_key):
+        return working
+    shed = force_truncated
+
+    def _fits(candidate: Mapping[str, Any]) -> bool:
+        return _fits_with_marker(candidate, True, marker_key)
+
+    while not _fits(working):
         progressed = False
         for step in steps:
-            stepped = step(dict(working))
+            stepped = step(dict(working), _fits)
             if stepped != working:
                 working = stepped
                 shed = True

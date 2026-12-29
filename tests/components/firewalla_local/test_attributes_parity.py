@@ -128,7 +128,25 @@ def test_measure_bytes_uses_compact_json_with_sorted_keys() -> None:
     first = measure_bytes(attributes)
     second = measure_bytes({"a": [1, 2], "b": "é"})
     assert first == second
-    assert first == len(b'{"a":[1,2],"b":"\\u00e9"}')
+    assert first == len('{"a":[1,2],"b":"é"}'.encode())
+
+
+def test_measure_bytes_matches_home_assistant_encoder() -> None:
+    """Test our byte counts match the HA encoder on ASCII and multibyte text.
+
+    The state machine serializes with the HA encoder, so a mismatch here
+    would shed records HA would have kept, or keep records HA would shed.
+    Key order may differ; the byte length must not.
+    """
+    from homeassistant.helpers.json import json_bytes
+
+    samples = [
+        {"a": [1, 2], "b": "plain"},
+        {"ports": {"1": {"network": "é" * 45, "tagged": [20, 21, 22]}}},
+        {"x": "plain ascii", "n": 5, "f": 1.5, "t": True, "z": None},
+    ]
+    for sample in samples:
+        assert measure_bytes(sample) == len(json_bytes(sample))
 
 
 def test_cap_list_bounds_detail_lists() -> None:
@@ -524,6 +542,40 @@ async def test_switch_status_port_counts_fit_unmarked(
     assert measure_bytes(_ha_envelope(entity_id, attributes)) < HA_STATE_BUDGET_BYTES
 
 
+async def test_switch_multibyte_vlan_names_fit_unmarked(
+    hass: HomeAssistant,
+) -> None:
+    """Test 48 ports sharing a 90-byte multibyte VLAN name fit unmarked.
+
+    The budget measures UTF-8 bytes like the HA encoder: 45 ``é`` characters
+    count 90 bytes, not 270. ASCII-escaped measurement would shed ports HA
+    itself would have kept.
+    """
+    payload = _parity_payload(switch_ports=48, tagged_vlans=3)
+    network_config = payload["networkConfig"]
+    assert isinstance(network_config, dict)
+    interface = network_config["interface"]
+    assert isinstance(interface, dict)
+    vlan = interface["vlan"]
+    assert isinstance(vlan, dict)
+    bond = vlan["bond0.10"]
+    assert isinstance(bond, dict)
+    meta = bond["meta"]
+    assert isinstance(meta, dict)
+    meta["name"] = "é" * 45
+    assert len(("é" * 45).encode("utf-8")) == 90
+    await _setup_parity_entry(hass, payload)
+
+    entity_id = "binary_sensor.core_switch_switch_status"
+    attributes = _parity_state_attributes(hass, entity_id)
+
+    assert ATTR_DETAILS_TRUNCATED not in attributes
+    assert len(attributes["ports"]) == 48
+    assert attributes["ports"]["1"]["network"] == "é" * 45
+    assert measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
+    assert measure_bytes(_ha_envelope(entity_id, attributes)) < HA_STATE_BUDGET_BYTES
+
+
 async def test_switch_status_large_vlan_lists_shed_with_marker(
     hass: HomeAssistant,
 ) -> None:
@@ -610,18 +662,85 @@ def test_gold_port_extensions_shed_as_group() -> None:
 def test_drop_trailing_records_pops_numerically_last() -> None:
     """Test digit port keys shed in numeric order, not lexical order.
 
-    Lexicographic order would shed ``"9"`` before ``"10"``; the shed order
-    must pop ``"12"``, ``"11"``, ``"10"`` before ``"9"``.
+    Lexicographic order would shed ``"9"`` before ``"10"``. The order key
+    sorts digits by value, and prefix selection keeps a 1-based numeric
+    prefix while the numerically-last records shed first.
     """
-    ports = {str(port): {"link": "up"} for port in range(1, 13)}
-    attributes: dict[str, Any] = {"ports": ports}
-    step = drop_trailing_records("ports")
+    from custom_components.firewalla_local.helpers.attribute_budget import (
+        _record_order_key,
+    )
 
-    for victim in ("12", "11", "10"):
-        attributes = step(dict(attributes))
-        assert victim not in attributes["ports"]
-        assert "9" in attributes["ports"]
-    assert list(attributes["ports"]) == [str(port) for port in range(1, 10)]
+    assert sorted(["1", "9", "10", "11", "12", "eth0"], key=_record_order_key) == [
+        "1",
+        "9",
+        "10",
+        "11",
+        "12",
+        "eth0",
+    ]
+
+    ports = {str(port): {"link": "up", "note": "x" * 1090} for port in range(1, 13)}
+    attributes: dict[str, Any] = {"ports": ports}
+    assert measure_bytes(attributes) > ATTRIBUTE_BUDGET_BYTES
+
+    fitted = apply_budget(attributes, (drop_trailing_records("ports"),))
+    survivors = list(fitted["ports"])
+
+    assert fitted[ATTR_DETAILS_TRUNCATED] is True
+    assert len(survivors) < 12
+    assert survivors == [str(port) for port in range(1, len(survivors) + 1)]
+    assert "12" not in fitted["ports"]
+    shed_next = str(len(survivors) + 1)
+    assert (
+        measure_bytes(
+            {
+                **fitted,
+                "ports": {
+                    **fitted["ports"],
+                    shed_next: {"link": "up", "note": "x" * 1090},
+                },
+            }
+        )
+        > ATTRIBUTE_BUDGET_BYTES
+    )
+    assert measure_bytes(fitted) <= ATTRIBUTE_BUDGET_BYTES
+
+
+def test_prefix_selection_bounds_measurements() -> None:
+    """Test shedding a 150-port map converges in a bounded measurement count.
+
+    Bounded prefix selection binary-searches the largest fitting prefix, so
+    one call converges in ``ceil(log2(N + 1))`` measurements instead of
+    re-serializing per dropped record — and the prefix is exact to the byte.
+    """
+    import custom_components.firewalla_local.helpers.attribute_budget as budget
+
+    ports = {f"eth{i}": {"link": "up", "note": "x" * 100} for i in range(150)}
+    attributes: dict[str, Any] = {"ports": ports}
+    assert measure_bytes(attributes) > ATTRIBUTE_BUDGET_BYTES
+
+    calls = 0
+    real_measure = budget.measure_bytes
+
+    def _counting_measure(candidate: Mapping[str, Any]) -> int:
+        nonlocal calls
+        calls += 1
+        return real_measure(candidate)
+
+    budget.measure_bytes = _counting_measure
+    try:
+        fitted = apply_budget(attributes, (drop_trailing_records("ports"),))
+    finally:
+        budget.measure_bytes = real_measure
+
+    assert calls <= 12
+    assert fitted[ATTR_DETAILS_TRUNCATED] is True
+    assert measure_bytes(fitted) <= ATTRIBUTE_BUDGET_BYTES
+    next_record = {"link": "up", "note": "x" * 100}
+    assert (
+        real_measure({**fitted, "ports": {**fitted["ports"], "eth150": next_record}})
+        > ATTRIBUTE_BUDGET_BYTES
+    )
 
 
 async def test_ap_status_sheds_ports_with_marker(

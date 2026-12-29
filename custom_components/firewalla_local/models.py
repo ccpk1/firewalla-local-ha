@@ -352,6 +352,7 @@ class FirewallaSystemStatus:
     memory_free_mb: float | None = None
     uptime_seconds: int | None = None
     fan_speed_rpm: int | None = None
+    booted_at: datetime | None = None
     disk_usage_percent_by_mount: dict[str, int] | None = None
 
 
