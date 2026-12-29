@@ -118,9 +118,38 @@ _RAW_RSSI_KEY: Final = "rssi"
 _RAW_SNR_KEY: Final = "snr"
 _RAW_TX_RATE_KEY: Final = "txRate"
 _RAW_RX_RATE_KEY: Final = "rxRate"
+_RAW_SWITCH_INFO_KEY: Final = "switchInfo"
+_RAW_INFO_KEY: Final = "info"
+_RAW_SYSTEM_STATUS_KEY: Final = "systemStatus"
+_RAW_FIRMWARE_VERSION_KEY: Final = "firmwareVersion"
+_RAW_BUDGET_UTIL_KEY: Final = "budgetUtil"
+_RAW_CPU_UTIL_KEY: Final = "cpuUtil"
+_RAW_MEM_UTIL_KEY: Final = "memUtil"
+_RAW_TOTAL_KEY: Final = "total"
+_RAW_FREE_KEY: Final = "free"
+_RAW_PORTS_KEY: Final = "ports"
+_RAW_LINK_UP_KEY: Final = "linkUp"
+_RAW_UPTIME_KEY: Final = "uptime"
+_RAW_SWITCH_TYPE_KEY: Final = "switch"
+_RAW_CONNECTION_TYPE_KEY: Final = "connectionType"
+_RAW_WIRED_CONNECTION_TYPE: Final = "wired"
+_RAW_PARENT_PORT_KEY: Final = "parent_port"
+_RAW_CHILD_PORT_KEY: Final = "child_port"
 
 _CANONICAL_BAND_ORDER: Final = {"2g": 0, "5g": 1, "6g": 2}
 _MAX_MISSING_TOPOLOGY_POLLS: Final = 2
+_SWITCH_CPU_FIELDS: Final = (
+    "usr",
+    "nice",
+    "sys",
+    "iowait",
+    "irq",
+    "soft",
+    "steal",
+    "guest",
+    "idle",
+)
+_SWITCH_CPU_IDLE_INDEX: Final = 8
 
 
 def _as_str(value: object) -> str | None:
@@ -187,6 +216,29 @@ def _as_int_list(value: object) -> tuple[int, ...]:
         for item in (normalized_integral_int(raw) for raw in value)
         if item is not None
     )
+
+
+def _raw_port_str(value: object) -> str | None:
+    """Return a stripped non-empty raw port string for uplink comparison."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value) if value >= 0 else None
+    return _as_str(value)
+
+
+def normalize_topology_port(value: object) -> int | str | None:
+    """Normalize one switchTopology port value.
+
+    ASCII whole-number strings become ``int``; ``""``, whitespace-only, and
+    ``None`` return ``None``; non-numeric strings are returned stripped.
+    """
+    raw = _raw_port_str(value)
+    if raw is None:
+        return None
+    if raw.isascii() and raw.isdigit():
+        return int(raw)
+    return raw
 
 
 def _sort_bands(bands: set[str]) -> tuple[str, ...]:
@@ -400,6 +452,56 @@ class FirewallaAccessPointLive:
 
 
 @dataclass(slots=True, frozen=True)
+class FirewallaSwitchPortLive:
+    """Normalized live Ethernet port view for one Firewalla switch."""
+
+    port: str
+    link_up: bool | None = None
+    link_speed_mbps: int | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaSwitchLive:
+    """Normalized live health and port view for one Firewalla switch."""
+
+    asset_id: str
+    mac: str | None = None
+    healthy: str | None = None
+    cpu_percent: float | None = None
+    free_memory_percent: float | None = None
+    uptime_seconds: int | float | None = None
+    firmware_version: str | None = None
+    agent_version: str | None = None
+    poe_budget_raw: int | float | None = None
+    ports: dict[str, FirewallaSwitchPortLive] = field(default_factory=dict)
+    ports_truncated: bool = False
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaWiredAttachment:
+    """Normalized wired host attachment under a Firewalla switch."""
+
+    host_mac: str
+    switch_mac: str
+    switch_asset_id: str | None
+    switch_name: str | None
+    switch_port: int | str | None
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaSwitchUplink:
+    """Normalized Firewalla switch uplink and upstream node."""
+
+    asset_id: str
+    switch_mac: str
+    uplink_port: int | str | None
+    upstream_type: str | None
+    upstream_mac: str | None
+    upstream_name: str | None
+    upstream_port: int | str | None
+
+
+@dataclass(slots=True, frozen=True)
 class FirewallaStaConnection:
     """Normalized per-host Wi-Fi connection info from hosts[].staInfo."""
 
@@ -475,6 +577,12 @@ class FirewallaWirelessManager(FirewallaBaseManager):
         self._has_sta_data: bool = False
         self._topology_tree: tuple[dict[str, Any], ...] = ()
         self._missing_topology_polls: int = 0
+        self._wired_attachments_by_mac: dict[str, FirewallaWiredAttachment] = {}
+        self._switch_uplinks_by_asset_id: dict[str, FirewallaSwitchUplink] = {}
+        self._switches_live: dict[str, FirewallaSwitchLive] = {}
+        self._missing_switch_polls: int = 0
+        self._prev_switch_cpu_counters: dict[str, tuple[float, ...]] = {}
+        self._last_switch_cpu_percent: dict[str, float] = {}
 
     def handle_refresh(self, payload: Mapping[str, object]) -> None:
         """Store the latest raw init payload for wireless reads."""
@@ -484,10 +592,15 @@ class FirewallaWirelessManager(FirewallaBaseManager):
         self._global_sys_config = self._parse_global_sys_config()
         self._ap_lookup = self._build_ap_lookup(self._access_points)
         self._access_points_live = self._parse_access_points_live(self._access_points)
+        self._parse_switches_live_into_cache()
         self._parse_sta_connections()
         client_counts = self._build_ap_client_counts()
         for ap in self._access_points:
             ap.client_count = client_counts.get(ap.asset_id)
+        (
+            self._wired_attachments_by_mac,
+            self._switch_uplinks_by_asset_id,
+        ) = self._parse_wired_topology()
 
     def _update_topology_tree(self, payload: Mapping[str, object]) -> None:
         """Keep the last good topology tree through up to two failed polls."""
@@ -517,6 +630,108 @@ class FirewallaWirelessManager(FirewallaBaseManager):
             return None
         roots = tuple(node for node in raw_tree if isinstance(node, dict))
         return roots or None
+
+    def _resolve_node_name(
+        self, node: Mapping[str, Any], mac: str | None
+    ) -> str | None:
+        """Prefer the configured apc.assets name for a node, else its tree name."""
+        if mac is not None:
+            asset_id = self._resolve_ap_asset_id(mac)
+            if asset_id is not None:
+                asset = self.get_access_point(asset_id)
+                if (
+                    asset is not None
+                    and (asset_name := _as_str(asset.name)) is not None
+                ):
+                    return asset_name
+        return _as_str(node.get(_RAW_NAME_KEY))
+
+    def _parse_wired_topology(
+        self,
+    ) -> tuple[dict[str, FirewallaWiredAttachment], dict[str, FirewallaSwitchUplink]]:
+        """Parse wired host attachments and switch uplinks from the retained tree."""
+        if not self._topology_tree:
+            return {}, {}
+
+        attachments: dict[str, FirewallaWiredAttachment] = {}
+        uplinks: dict[str, FirewallaSwitchUplink] = {}
+
+        def walk(node: object, parent: Mapping[str, Any] | None) -> None:
+            if not isinstance(node, dict):
+                return
+
+            node_type = _as_str(node.get(_RAW_TYPE_KEY))
+            if node_type == _RAW_SWITCH_TYPE_KEY:
+                switch_mac = _format_valid_mac(node.get(_RAW_MAC_KEY))
+                if switch_mac is not None:
+                    asset_id = self._resolve_ap_asset_id(switch_mac)
+                    if asset_id is not None and self.is_switch(asset_id):
+                        upstream_type: str | None = None
+                        upstream_mac: str | None = None
+                        upstream_name: str | None = None
+                        if parent is not None:
+                            upstream_type = _as_str(parent.get(_RAW_TYPE_KEY))
+                            upstream_mac = _format_valid_mac(parent.get(_RAW_MAC_KEY))
+                            upstream_name = self._resolve_node_name(
+                                parent, upstream_mac
+                            )
+                        uplinks.setdefault(
+                            asset_id,
+                            FirewallaSwitchUplink(
+                                asset_id=asset_id,
+                                switch_mac=switch_mac,
+                                uplink_port=normalize_topology_port(
+                                    node.get(_RAW_CHILD_PORT_KEY)
+                                ),
+                                upstream_type=upstream_type,
+                                upstream_mac=upstream_mac,
+                                upstream_name=upstream_name,
+                                upstream_port=normalize_topology_port(
+                                    node.get(_RAW_PARENT_PORT_KEY)
+                                ),
+                            ),
+                        )
+            elif (
+                node_type == _RAW_DEVICE_TYPE_KEY
+                and parent is not None
+                and _as_str(parent.get(_RAW_TYPE_KEY)) == _RAW_SWITCH_TYPE_KEY
+                and _as_str(node.get(_RAW_CONNECTION_TYPE_KEY))
+                == _RAW_WIRED_CONNECTION_TYPE
+            ):
+                host_mac = _format_valid_mac(node.get(_RAW_MAC_KEY))
+                switch_mac = _format_valid_mac(parent.get(_RAW_MAC_KEY))
+                switch_child_port_raw = _raw_port_str(parent.get(_RAW_CHILD_PORT_KEY))
+                host_parent_port_raw = _raw_port_str(node.get(_RAW_PARENT_PORT_KEY))
+                is_uplink_host = (
+                    switch_child_port_raw is not None
+                    and host_parent_port_raw == switch_child_port_raw
+                )
+                if (
+                    host_mac is not None
+                    and switch_mac is not None
+                    and not is_uplink_host
+                ):
+                    attachments.setdefault(
+                        host_mac,
+                        FirewallaWiredAttachment(
+                            host_mac=host_mac,
+                            switch_mac=switch_mac,
+                            switch_asset_id=self._resolve_ap_asset_id(switch_mac),
+                            switch_name=self._resolve_node_name(parent, switch_mac),
+                            switch_port=normalize_topology_port(
+                                node.get(_RAW_PARENT_PORT_KEY)
+                            ),
+                        ),
+                    )
+
+            raw_children = node.get(_RAW_CHILDREN_KEY)
+            if isinstance(raw_children, list):
+                for child in raw_children:
+                    walk(child, node)
+
+        for root in self._topology_tree:
+            walk(root, None)
+        return attachments, uplinks
 
     def _get_apc(self) -> dict[str, Any]:
         """Return the current ``networkConfig.apc`` value or an empty dict."""
@@ -612,6 +827,29 @@ class FirewallaWirelessManager(FirewallaBaseManager):
     def get_access_point_live(self, asset_id: str) -> FirewallaAccessPointLive | None:
         """Return the live AP7 view for one access point."""
         return self._access_points_live.get(asset_id)
+
+    def get_switch_live(self, asset_id: str) -> FirewallaSwitchLive | None:
+        """Return the retained live switch view for one configured switch."""
+        return self._switches_live.get(asset_id)
+
+    def get_topology_tree(self) -> tuple[dict[str, Any], ...]:
+        """Return the current or retained switchTopology.info.tree roots."""
+        return self._topology_tree
+
+    def get_wired_attachment(self, mac: str) -> FirewallaWiredAttachment | None:
+        """Return the wired switch attachment for one host MAC, if any."""
+        normalized_mac = dr.format_mac(mac)
+        if not normalized_mac:
+            return None
+        return self._wired_attachments_by_mac.get(normalized_mac)
+
+    def get_wired_attachments(self) -> tuple[FirewallaWiredAttachment, ...]:
+        """Return all parsed wired switch attachments."""
+        return tuple(self._wired_attachments_by_mac.values())
+
+    def get_switch_uplink(self, asset_id: str) -> FirewallaSwitchUplink | None:
+        """Return the parsed uplink and upstream parent for one switch asset."""
+        return self._switch_uplinks_by_asset_id.get(asset_id)
 
     def get_global_sys_config(self) -> FirewallaApcGlobalConfig | None:
         """Return controller-wide switch and Wi-Fi flags from globalSysConfig."""
@@ -1054,6 +1292,212 @@ class FirewallaWirelessManager(FirewallaBaseManager):
                 self._ap_lookup.setdefault(formatted_key, matched_asset_id)
 
         return live_by_ap
+
+    def _parse_switches_live_into_cache(self) -> None:
+        """Parse switchInfo into the retained per-switch live cache.
+
+        A poll whose ``switchInfo.info`` is missing or empty keeps the last
+        good data for two successful refreshes, then drops it so switch
+        entities go unavailable instead of showing stale values. This timer
+        is independent of the topology retention above.
+        """
+        parsed = self._parse_switches_live()
+        if parsed:
+            self._switches_live = parsed
+            self._missing_switch_polls = 0
+            self._prune_switch_cpu_memory(set(parsed))
+        elif self._switches_live:
+            self._missing_switch_polls += 1
+            if self._missing_switch_polls > _MAX_MISSING_TOPOLOGY_POLLS:
+                self._switches_live = {}
+                self._missing_switch_polls = 0
+                self._prune_switch_cpu_memory(set())
+
+    def _prune_switch_cpu_memory(self, present_asset_ids: set[str]) -> None:
+        """Drop CPU state for switches with no live data.
+
+        A switch whose live data was dropped starts fresh on return, like a
+        brand-new switch: neither a held percentage nor a stale counter
+        baseline survives.
+        """
+        for asset_id in list(self._last_switch_cpu_percent):
+            if asset_id not in present_asset_ids:
+                del self._last_switch_cpu_percent[asset_id]
+        for asset_id in list(self._prev_switch_cpu_counters):
+            if asset_id not in present_asset_ids:
+                del self._prev_switch_cpu_counters[asset_id]
+
+    def _parse_switches_live(self) -> dict[str, FirewallaSwitchLive]:
+        """Parse live per-switch health and port data from switchInfo.info."""
+        raw_switch_info = self._last_payload.get(_RAW_SWITCH_INFO_KEY)
+        if not isinstance(raw_switch_info, dict):
+            return {}
+        raw_info = raw_switch_info.get(_RAW_INFO_KEY)
+        if not isinstance(raw_info, dict):
+            return {}
+
+        live_by_switch: dict[str, FirewallaSwitchLive] = {}
+        for raw_key, raw_record in raw_info.items():
+            if not isinstance(raw_key, str) or not isinstance(raw_record, dict):
+                continue
+            asset_id = self._resolve_ap_asset_id(raw_key)
+            if asset_id is None:
+                asset_id = self._resolve_ap_asset_id(
+                    _as_str(raw_record.get(_RAW_MAC_KEY))
+                )
+            if asset_id is None:
+                continue
+            if not self.is_switch(asset_id):
+                continue
+            if asset_id in live_by_switch:
+                continue
+            live_by_switch[asset_id] = self._build_switch_live(asset_id, raw_record)
+        return live_by_switch
+
+    def _build_switch_live(
+        self, asset_id: str, raw_record: dict[str, Any]
+    ) -> FirewallaSwitchLive:
+        """Build one normalized live switch view; malformed fields become None."""
+        raw_system_status = raw_record.get(_RAW_SYSTEM_STATUS_KEY)
+        system_status = raw_system_status if isinstance(raw_system_status, dict) else {}
+        ports, ports_truncated = self._extract_switch_ports(
+            raw_record.get(_RAW_PORTS_KEY)
+        )
+        return FirewallaSwitchLive(
+            asset_id=asset_id,
+            mac=_format_valid_mac(raw_record.get(_RAW_MAC_KEY)),
+            healthy=_as_str(raw_record.get(_RAW_HEALTHY_KEY)),
+            cpu_percent=self._compute_switch_cpu_percent(
+                asset_id,
+                self._extract_switch_cpu_counters(system_status.get(_RAW_CPU_UTIL_KEY)),
+            ),
+            free_memory_percent=self._extract_switch_free_memory(
+                system_status.get(_RAW_MEM_UTIL_KEY)
+            ),
+            uptime_seconds=self._extract_switch_uptime(
+                raw_record.get(_RAW_SYS_UPTIME_KEY),
+                system_status.get(_RAW_UPTIME_KEY),
+            ),
+            firmware_version=_as_str(system_status.get(_RAW_FIRMWARE_VERSION_KEY)),
+            agent_version=_as_str(raw_record.get(_RAW_VERSION_KEY)),
+            poe_budget_raw=_as_number(system_status.get(_RAW_BUDGET_UTIL_KEY)),
+            ports=ports,
+            ports_truncated=ports_truncated,
+        )
+
+    @staticmethod
+    def _extract_switch_cpu_counters(value: object) -> tuple[float, ...] | None:
+        """Return the ordered cpuUtil counters, or None when malformed.
+
+        Counters must be nonnegative integral values; a fractional float the
+        truncating coercer would silently floor is absent instead of wrong.
+        """
+        if not isinstance(value, dict):
+            return None
+        counters: list[float] = []
+        for field_name in _SWITCH_CPU_FIELDS:
+            counter = normalized_integral_int(value.get(field_name))
+            if counter is None or counter < 0:
+                return None
+            counters.append(float(counter))
+        return tuple(counters)
+
+    def _compute_switch_cpu_percent(
+        self, asset_id: str, current: tuple[float, ...] | None
+    ) -> float | None:
+        """Return switch CPU % from the cpuUtil counter delta.
+
+        cpuUtil values are counters since boot: the percentage comes from the
+        delta between two polls of the same switch. On the first poll, or when
+        any counter went down (reboot), fall back to the since-boot ratio.
+        When the counters are unchanged (the switch has not refreshed them),
+        hold the last value instead of going unknown.
+        """
+        if current is None:
+            return None
+        total = sum(current)
+        if total <= 0:
+            return None
+        since_boot = round(100 * (total - current[_SWITCH_CPU_IDLE_INDEX]) / total, 1)
+        previous = self._prev_switch_cpu_counters.get(asset_id)
+        self._prev_switch_cpu_counters[asset_id] = current
+        if previous is None or len(previous) != len(current):
+            self._last_switch_cpu_percent[asset_id] = since_boot
+            return since_boot
+        if any(cur < prev for cur, prev in zip(current, previous, strict=True)):
+            self._last_switch_cpu_percent[asset_id] = since_boot
+            return since_boot
+        delta_total = total - sum(previous)
+        if delta_total <= 0:
+            # Defensive fallback: every path that sets the baseline also sets
+            # the held value, so the default is unreachable in live flow.
+            return self._last_switch_cpu_percent.get(asset_id, since_boot)
+        delta_idle = current[_SWITCH_CPU_IDLE_INDEX] - previous[_SWITCH_CPU_IDLE_INDEX]
+        percent = round(100 * (delta_total - delta_idle) / delta_total, 1)
+        self._last_switch_cpu_percent[asset_id] = percent
+        return percent
+
+    @staticmethod
+    def _extract_switch_free_memory(value: object) -> float | None:
+        """Return free memory % from memUtil, or None when malformed."""
+        if not isinstance(value, dict):
+            return None
+        total = _as_number(value.get(_RAW_TOTAL_KEY))
+        free = _as_number(value.get(_RAW_FREE_KEY))
+        if total is None or total <= 0 or free is None or free < 0:
+            return None
+        return round(100 * free / total, 1)
+
+    @staticmethod
+    def _extract_switch_uptime(
+        sys_uptime: object, status_uptime: object
+    ) -> int | float | None:
+        """Return switch uptime seconds, preferring top-level sysUptime."""
+        for candidate in (sys_uptime, status_uptime):
+            uptime = _as_number(candidate)
+            if uptime is not None and uptime >= 0:
+                return uptime
+        return None
+
+    def _extract_switch_ports(
+        self, raw_ports: object
+    ) -> tuple[dict[str, FirewallaSwitchPortLive], bool]:
+        """Extract normalized per-port live views and an overlong-key flag.
+
+        Overlong port keys (>10 digits or >128 UTF-8 bytes) are skipped
+        rather than shortened, and flag the record so the entity can mark
+        ``details_truncated``.
+        """
+        if not isinstance(raw_ports, list):
+            return {}, False
+        ports: dict[str, FirewallaSwitchPortLive] = {}
+        truncated = False
+        for raw_port in raw_ports:
+            if not isinstance(raw_port, dict):
+                continue
+            raw_number = raw_port.get(_RAW_PORT_KEY)
+            if isinstance(raw_number, bool):
+                continue
+            if isinstance(raw_number, int):
+                port: str | None = str(raw_number)
+            else:
+                port = _as_str(raw_number)
+            if port is None or port in ports:
+                continue
+            if port.isascii() and port.isdigit():
+                if len(port) > 10:
+                    truncated = True
+                    continue
+            elif len(port.encode("utf-8")) > DISPLAY_TEXT_BOUND_BYTES:
+                truncated = True
+                continue
+            speed = normalized_integral_int(raw_port.get(_RAW_LINK_SPEED_KEY))
+            ports[port] = FirewallaSwitchPortLive(
+                port=port,
+                link_up=_as_bool(raw_port.get(_RAW_LINK_UP_KEY)),
+                link_speed_mbps=speed if speed is not None and speed > 0 else None,
+            )
+        return ports, truncated
 
     @staticmethod
     def _extract_uplink_speed(raw_live: Mapping[str, object]) -> int | None:

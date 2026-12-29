@@ -111,7 +111,7 @@ _FWAPC_OP_STATION_CONTROLS: Final = ("stationControls", "/config/stations")
 _FWAPC_OP_SWITCH_TOPOLOGY: Final = ("switchTopology", "/status/wired_station")
 _FWAPC_OP_SWITCH_INFO: Final = ("switchInfo", "/status/switch")
 _FWAPC_OP_COUNTRY: Final = ("fwapcCountry", "/config/country")
-_RUNTIME_FWAPC_OPS: Final = (_FWAPC_OP_SWITCH_TOPOLOGY,)
+_RUNTIME_FWAPC_OPS: Final = (_FWAPC_OP_SWITCH_TOPOLOGY, _FWAPC_OP_SWITCH_INFO)
 _PAIRING_FWAPC_OPS: Final = (
     _FWAPC_OP_STATION_CONTROLS,
     _FWAPC_OP_SWITCH_TOPOLOGY,

@@ -94,7 +94,13 @@ async def test_runtime_init_payload_requests_inactive_hosts() -> None:
                     "key": "switchTopology",
                     "method": "GET",
                     "path": "/status/wired_station",
-                }
+                },
+                {
+                    "body": {},
+                    "key": "switchInfo",
+                    "method": "GET",
+                    "path": "/status/switch",
+                },
             ],
         },
         "target": "0.0.0.0",

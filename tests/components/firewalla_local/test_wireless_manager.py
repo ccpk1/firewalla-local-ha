@@ -1169,3 +1169,39 @@ def test_switch_oversized_digit_port_key_skipped_without_error() -> None:
 
     (switch,) = manager.get_access_points()
     assert [setting.port for setting in switch.port_settings] == [1]
+
+
+def test_switch_live_getter_is_singular() -> None:
+    """Test live switch data exposes only the singular per-asset getter."""
+    assert not hasattr(FirewallaWirelessManager, "get_switches_live")
+    assert callable(FirewallaWirelessManager.get_switch_live)
+
+    manager = _make_manager()
+    manager.handle_refresh(
+        {
+            "networkConfig": {
+                "apc": {
+                    "assets": {
+                        "asset-1": {
+                            "model": "FWSW-B",
+                            "sysConfig": {"name": "Core Switch"},
+                        }
+                    }
+                }
+            },
+            "switchInfo": {
+                "info": {
+                    "asset-1": {
+                        "mac": "02:00:00:00:02:01",
+                        "healthy": "Healthy",
+                    }
+                }
+            },
+        }
+    )
+
+    live = manager.get_switch_live("asset-1")
+    assert live is not None
+    assert live.asset_id == "asset-1"
+    assert live.healthy == "Healthy"
+    assert manager.get_switch_live("asset-unknown") is None
