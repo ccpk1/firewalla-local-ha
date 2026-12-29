@@ -1865,7 +1865,11 @@ class FirewallaAlarmActiveBinarySensor(FirewallaEntity, BinarySensorEntity):
             return None
         ordered = sorted(
             summary.by_category.items(),
-            key=lambda item: (-item[1].destinations, item[0]),
+            key=lambda item: (
+                item[1].destinations is None,
+                -(item[1].destinations or 0),
+                item[0],
+            ),
         )
         if len(ordered) > 20:
             tracker.skip()

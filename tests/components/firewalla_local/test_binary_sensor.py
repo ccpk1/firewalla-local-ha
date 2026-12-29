@@ -4726,5 +4726,8 @@ async def test_invalid_only_block_windows_publish_unknown_counts(
     )
     destinations = alarm_state.attributes[ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY]
     assert destinations["count"] is None
+    assert destinations["by_category"] == {
+        "ads": {"destinations": None, "host_count": 3}
+    }
     inbound = alarm_state.attributes[ATTR_ALARM_BLOCKED_INBOUND_TODAY]
     assert inbound["count"] is None

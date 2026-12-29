@@ -2578,12 +2578,12 @@ def test_blocked_destinations_merges_categories_in_newest_window() -> None:
     assert set(summary.by_category) == {"ads", "trackers", "bad", "fraction"}
     assert summary.by_category["ads"].destinations == 15
     assert summary.by_category["ads"].host_count == 4
-    assert summary.by_category["bad"].destinations == 0
+    assert summary.by_category["bad"].destinations is None
     assert summary.by_category["bad"].host_count == 6
     assert summary.by_category["trackers"].destinations == 7
     assert summary.by_category["trackers"].host_count is None
     # Fractional counters read as absent, not truncated.
-    assert summary.by_category["fraction"].destinations == 0
+    assert summary.by_category["fraction"].destinations is None
     assert summary.by_category["fraction"].host_count is None
     assert summary.window_start == 2000.0
 
@@ -2621,11 +2621,12 @@ def test_blocked_destinations_empty_window_counts_zero() -> None:
 def test_blocked_destinations_none_without_valid_window() -> None:
     """Test missing or malformed block branches read as unknown."""
     assert _security_manager({}).get_blocked_destinations_summary() is None
-    empty = _security_manager(
-        {"recentBlockStatsAggr": []}
-    ).get_blocked_destinations_summary()
-    assert empty is not None
-    assert empty.count == 0
+    assert (
+        _security_manager(
+            {"recentBlockStatsAggr": []}
+        ).get_blocked_destinations_summary()
+        is None
+    )
     assert (
         _security_manager(
             {"recentBlockStatsAggr": [{"ts": 100, "blockStats": {}}]}
@@ -2848,14 +2849,32 @@ def test_out_of_range_epochs_read_as_absent() -> None:
 def test_block_counts_distinguish_empty_zero_and_unknown() -> None:
     """Genuine zeros read as zero; invalid-only windows read as unknown."""
     empty = _security_manager(
-        {"recentBlockStatsAggr": [], "dailyInboundBlockStats": []}
+        {
+            "recentBlockStatsAggr": [{"ts": 1700000000, "blockStats": []}],
+            "dailyInboundBlockStats": [
+                {"ts": 1700000000, "countryCnt": 0, "records": []}
+            ],
+        }
     )
     destinations = empty.get_blocked_destinations_summary()
     assert destinations is not None
     assert destinations.count == 0
+    assert destinations.window_start == 1700000000.0
     inbound = empty.get_blocked_inbound_summary()
     assert inbound is not None
     assert inbound.count == 0
+    assert inbound.window_start == 1700000000.0
+
+    assert (
+        _security_manager(
+            {"recentBlockStatsAggr": []}
+        ).get_blocked_destinations_summary()
+        is None
+    )
+    assert (
+        _security_manager({"dailyInboundBlockStats": []}).get_blocked_inbound_summary()
+        is None
+    )
 
     explicit_zero = _security_manager(
         {
@@ -2905,6 +2924,9 @@ def test_block_counts_distinguish_empty_zero_and_unknown() -> None:
     destinations = invalid_only.get_blocked_destinations_summary()
     assert destinations is not None
     assert destinations.count is None
+    assert set(destinations.by_category) == {"ads"}
+    assert destinations.by_category["ads"].destinations is None
+    assert destinations.by_category["ads"].host_count == 3
     inbound = invalid_only.get_blocked_inbound_summary()
     assert inbound is not None
     assert inbound.count is None

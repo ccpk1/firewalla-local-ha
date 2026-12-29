@@ -916,14 +916,6 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         raw_entries = (self.coordinator.last_init_payload or {}).get(
             _RAW_RECENT_BLOCK_STATS_KEY
         )
-        if raw_entries == []:
-            # A genuinely empty window list is a measured zero, not unknown.
-            return FirewallaBlockedDestinationsSummary(
-                count=0,
-                host_count=0,
-                by_category={},
-                window_start=None,
-            )
         newest = self._select_newest_epoch_entry(raw_entries)
         if newest is None:
             return None
@@ -960,14 +952,20 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             category_key = normalized_string(stat.get("key"))
             if category_key is None:
                 continue
-            cat_dest = valid_dest if valid_dest is not None else 0
             existing = by_category.get(category_key)
             if existing is None:
                 by_category[category_key] = FirewallaBlockedCategorySummary(
-                    destinations=cat_dest,
+                    destinations=valid_dest,
                     host_count=valid_hosts,
                 )
             else:
+                merged_destinations = existing.destinations
+                if valid_dest is not None:
+                    merged_destinations = (
+                        valid_dest
+                        if merged_destinations is None
+                        else merged_destinations + valid_dest
+                    )
                 merged_hosts = existing.host_count
                 if valid_hosts is not None:
                     merged_hosts = (
@@ -976,7 +974,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                         else max(merged_hosts, valid_hosts)
                     )
                 by_category[category_key] = FirewallaBlockedCategorySummary(
-                    destinations=existing.destinations + cat_dest,
+                    destinations=merged_destinations,
                     host_count=merged_hosts,
                 )
 
@@ -997,14 +995,6 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         raw_entries = (self.coordinator.last_init_payload or {}).get(
             _RAW_DAILY_INBOUND_BLOCK_STATS_KEY
         )
-        if raw_entries == []:
-            # A genuinely empty window list is a measured zero, not unknown.
-            return FirewallaBlockedInboundSummary(
-                count=0,
-                region_count=0,
-                top_regions=(),
-                window_start=None,
-            )
         newest = self._select_newest_epoch_entry(raw_entries)
         if newest is None:
             return None

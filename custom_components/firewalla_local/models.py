@@ -647,7 +647,7 @@ class FirewallaWanDataPlan:
 class FirewallaBlockedCategorySummary:
     """One blocked-destination category with its host count."""
 
-    destinations: int
+    destinations: int | None
     host_count: int | None = None
 
 
