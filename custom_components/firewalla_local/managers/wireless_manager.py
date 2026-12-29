@@ -632,14 +632,22 @@ class FirewallaWirelessManager(FirewallaBaseManager):
 
     @staticmethod
     def _has_apc_asset_inventory(payload: Mapping[str, object]) -> bool:
-        """Return True only when apc.assets is present as a mapping."""
+        """Return True only when apc.assets is a fully usable mapping.
+
+        A null or otherwise malformed asset row means the inventory is only
+        partial: pruning against it could mistake a degraded payload for a
+        retirement, so reconcilers skip destructive deletes instead.
+        """
         raw_network_config = payload.get(_RAW_NETWORK_CONFIG_KEY)
         if not isinstance(raw_network_config, dict):
             return False
         raw_apc = raw_network_config.get(_RAW_APC_KEY)
         if not isinstance(raw_apc, dict):
             return False
-        return isinstance(raw_apc.get(_RAW_ASSETS_KEY), dict)
+        raw_assets = raw_apc.get(_RAW_ASSETS_KEY)
+        return isinstance(raw_assets, dict) and all(
+            isinstance(asset, dict) for asset in raw_assets.values()
+        )
 
     def _update_topology_tree(self, payload: Mapping[str, object]) -> None:
         """Keep the last good topology tree through up to two failed polls."""

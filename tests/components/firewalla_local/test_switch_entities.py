@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -44,6 +45,9 @@ from custom_components.firewalla_local.const import (
     ENTITY_SUFFIX_BINARY_SENSOR,
     TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_STATUS,
     TRANS_KEY_PURPOSE_SWITCH_STATUS,
+)
+from custom_components.firewalla_local.helpers.device_registry import (
+    async_get_entry_device,
 )
 from custom_components.firewalla_local.models import (
     FirewallaApplianceIdentityInput,
@@ -920,6 +924,14 @@ async def test_ap_anchor_morphs_to_switch(
     assert attributes[ATTR_SWITCH_PORTS]["1"]["link"] == "up"
     assert attributes[ATTR_SWITCH_PORTS]["1"]["pvid"] == 10
 
+    # The registry presentation follows the morph: translation key and
+    # original name switch over and the friendly name refreshes.
+    morphed_entry = registry.async_get(anchor_id)
+    assert morphed_entry is not None
+    assert morphed_entry.translation_key == TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_STATUS
+    assert morphed_entry.original_name == "Switch Status"
+    assert morphed_state.attributes["friendly_name"] == "Morph Switch Switch Status"
+
     # Switch Health arrives on the same refresh without a duplicate anchor.
     health_id = registry.async_get_entity_id(
         "binary_sensor", DOMAIN, _health_unique_id(entry, "asset-morph-1")
@@ -955,3 +967,126 @@ async def test_switch_status_canonicalizes_zero_padded_live_ports(
     assert ports["1"]["speed_mbps"] == 2500
     assert ports["1"]["pvid"] == 10
     assert ports["1"]["network"] == "Office LAN"
+
+
+async def test_switch_registrations_survive_malformed_apc_assets(
+    hass: HomeAssistant,
+) -> None:
+    """Test a null asset row keeps Status, Health and device registrations."""
+    entry = await _setup_entry(hass, _payload())
+
+    malformed = _payload(include_switch_info=False)
+    assert isinstance(malformed["networkConfig"], dict)
+    malformed["networkConfig"]["apc"]["assets"][_SWITCH_MAC] = None
+    assert entry.runtime_data.wireless_manager.has_authoritative_apc_assets is True
+    entry.runtime_data.wireless_manager.handle_refresh(malformed)
+    assert entry.runtime_data.wireless_manager.has_authoritative_apc_assets is False
+    manager = entry.runtime_data.integration_manager
+    await manager.async_reconcile_switch_health_entities()
+    await _reload_entry(hass, entry, malformed)
+
+    registry = er.async_get(hass)
+    assert (
+        registry.async_get_entity_id(
+            "binary_sensor", DOMAIN, _status_unique_id(entry, _SWITCH_MAC)
+        )
+        is not None
+    )
+    assert (
+        registry.async_get_entity_id(
+            "binary_sensor", DOMAIN, _health_unique_id(entry, _SWITCH_MAC)
+        )
+        is not None
+    )
+    device_registry = dr.async_get(hass)
+    assert (
+        async_get_entry_device(
+            device_registry,
+            entry.runtime_data.integration_manager.build_ap_device_identifier(
+                _SWITCH_MAC
+            ),
+            entry.entry_id,
+        )
+        is not None
+    )
+
+
+async def test_morph_preserves_user_custom_name(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Test a user-assigned entity name survives the AP-to-switch morph."""
+    payload = _payload(include_switch_info=False)
+    assert isinstance(payload["networkConfig"], dict)
+    payload["networkConfig"]["apc"]["assets"]["asset-custom-1"] = {
+        "sysConfig": {"name": "Custom Switch"}
+    }
+    entry = await _setup_entry(hass, payload)
+
+    registry = er.async_get(hass)
+    anchor_id = registry.async_get_entity_id(
+        "binary_sensor", DOMAIN, _status_unique_id(entry, "asset-custom-1")
+    )
+    assert anchor_id is not None
+    registry.async_update_entity(anchor_id, name="Custom")
+
+    morphed = _payload(include_switch_info=False)
+    assert isinstance(morphed["networkConfig"], dict)
+    morphed["networkConfig"]["apc"]["assets"]["asset-custom-1"] = {
+        "model": "fwsw-B",
+        "sysConfig": {"name": "Custom Switch"},
+        "switchSysConfig": {
+            "portSettings": {
+                "1": {"pvid": 10, "untagged": [10], "tagged": []},
+            }
+        },
+    }
+    morphed["switchInfo"] = {
+        "info": {
+            "asset-custom-1": {
+                "mac": "02:00:00:00:08:01",
+                "healthy": "Healthy",
+                "version": "1.12.0",
+                "sysUptime": 3600,
+                "systemStatus": {"firmwareVersion": "1.12.0"},
+                "ports": [{"port": "1", "linkUp": True, "linkSpeed": 1000}],
+            }
+        },
+        "errors": [],
+    }
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=morphed),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot(),
+        ),
+    ):
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+    assert [
+        record
+        for record in caplog.records
+        if record.levelno >= logging.ERROR
+        and (
+            "already used by" in record.getMessage()
+            or "already exists" in record.getMessage()
+        )
+    ] == []
+
+    custom_entry = registry.async_get(anchor_id)
+    assert custom_entry is not None
+    assert custom_entry.name == "Custom"
+    assert custom_entry.translation_key == TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_STATUS
+    assert custom_entry.original_name == "Switch Status"
+
+    custom_state = hass.states.get(anchor_id)
+    assert custom_state is not None
+    friendly_name = custom_state.attributes["friendly_name"]
+    assert "Custom" in friendly_name
+    assert "AP Status" not in friendly_name
+    assert custom_state.attributes[ATTR_SWITCH_MODEL] == "fwsw-B"

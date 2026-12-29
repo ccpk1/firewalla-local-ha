@@ -9,6 +9,7 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntity,
 )
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
@@ -723,6 +724,48 @@ class FirewallaAccessPointStatusBinarySensor(_FirewallaAccessPointBinarySensor):
         if self.wireless_manager.is_switch(self._asset_id):
             return TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_STATUS
         return TRANS_KEY_ENTITY_BINARY_SENSOR_AP_STATUS
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Sync the registry presentation once the asset resolves to a switch."""
+        self._async_sync_switch_registry_presentation()
+        super()._handle_coordinator_update()
+
+    @callback
+    def _async_sync_switch_registry_presentation(self) -> None:
+        """Update the registry name records after a late AP-to-switch morph.
+
+        The entity attributes and translation key already follow the live
+        classification; without this the registry row keeps the AP
+        presentation and the friendly name never refreshes. The unique ID,
+        entity ID and any user-assigned name are left untouched, and the
+        update is skipped once the registry already shows the switch key.
+        """
+        if not self.wireless_manager.is_switch(self._asset_id):
+            return
+        entry = self.registry_entry
+        if entry is None or self.entity_id is None:
+            return
+        if entry.translation_key == TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_STATUS:
+            return
+        # Expire the cached entity name and its translation key so both
+        # re-resolve through the switch translation key, exactly as
+        # registration does.
+        self.__dict__.pop("name", None)
+        self.__dict__.pop("_name_translation_key", None)
+        resolved_name = self.name
+        registry = er.async_get(self.hass)
+        if isinstance(resolved_name, str) and resolved_name:
+            registry.async_update_entity(
+                self.entity_id,
+                translation_key=TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_STATUS,
+                original_name=resolved_name,
+            )
+        else:
+            registry.async_update_entity(
+                self.entity_id,
+                translation_key=TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_STATUS,
+            )
 
     @property
     def _ap_status(self) -> FirewallaAccessPointStatus | None:
