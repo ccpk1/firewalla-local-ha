@@ -758,11 +758,123 @@ def test_wan_plan_additions_shed_before_suppressing_additions() -> None:
 
     fitted = apply_budget(
         attributes,
-        (_drop_wan_plan_additions, suppress_keys("doh_servers")),
+        (_drop_wan_plan_additions(), suppress_keys("doh_servers")),
     )
 
     assert fitted["current_wan_usage"] == stripped_usage
     assert fitted["doh_servers"] == servers
+    assert fitted[ATTR_DETAILS_TRUNCATED] is True
+    assert measure_bytes(fitted) <= ATTRIBUTE_BUDGET_BYTES
+
+
+def test_wan_plan_additions_remove_plan_only_rows_without_phantoms() -> None:
+    """Test shedding drops plan-only rows instead of null-usage phantoms."""
+    from custom_components.firewalla_local.binary_sensor import (
+        _drop_wan_plan_additions,
+    )
+
+    attributes: dict[str, Any] = {
+        "current_wan_usage": {
+            "WAN-1": {
+                "download_bytes": 100,
+                "upload_bytes": 50,
+                "total_bytes": 150,
+                "data_plan": {
+                    "total_bytes": 1000,
+                    "reset_day": 1,
+                    "used_percent": 15.0,
+                },
+            },
+            "WAN-plan-only": {
+                "download_bytes": None,
+                "upload_bytes": None,
+                "total_bytes": None,
+                "data_plan": {
+                    "total_bytes": 100,
+                    "reset_day": 2,
+                    "used_percent": None,
+                },
+            },
+        }
+    }
+
+    # An exact fit once the plan-only row is gone and the usage row is
+    # stripped, so the step alone brings the over-budget form back under.
+    room = ATTRIBUTE_BUDGET_BYTES - measure_bytes(
+        {
+            "current_wan_usage": {"WAN-1": {"download_bytes": 100, "upload_bytes": 50}},
+            "pad": "",
+            ATTR_DETAILS_TRUNCATED: True,
+        }
+    )
+    attributes["pad"] = "x" * room
+    assert measure_bytes(attributes) > ATTRIBUTE_BUDGET_BYTES
+
+    shed = apply_budget(
+        attributes,
+        (_drop_wan_plan_additions(frozenset({"WAN-plan-only"})),),
+    )
+
+    assert shed["current_wan_usage"] == {
+        "WAN-1": {"download_bytes": 100, "upload_bytes": 50}
+    }
+    assert shed[ATTR_DETAILS_TRUNCATED] is True
+    assert measure_bytes(shed) <= ATTRIBUTE_BUDGET_BYTES
+
+
+def test_system_detail_lists_shrink_before_atomic_suppress() -> None:
+    """Test host labels and DoH servers shed before the addition group."""
+    from custom_components.firewalla_local.binary_sensor import (
+        _shrink_detail_list,
+    )
+
+    hosts = [f"new-host-{index:02d}" for index in range(25)]
+    servers = [f"https://doh-{index:02d}.example.net/dns-query" for index in range(25)]
+    attributes: dict[str, Any] = {
+        "new_hosts_24h": {
+            "count": 25,
+            "window_seconds": 86400,
+            "hosts": list(hosts),
+        },
+        "new_hosts_7d": {
+            "count": 25,
+            "window_seconds": 604800,
+            "hosts": list(hosts),
+        },
+        "doh_servers": list(servers),
+        "safe_search": {"youtube": True},
+    }
+    # An exact fit once all three lists shed fully, so the prefix steps
+    # (not the atomic suppress) converge the over-budget form back under.
+    room = ATTRIBUTE_BUDGET_BYTES - measure_bytes(
+        {
+            "new_hosts_24h": {"count": 25, "window_seconds": 86400, "hosts": []},
+            "new_hosts_7d": {"count": 25, "window_seconds": 604800, "hosts": []},
+            "doh_servers": [],
+            "safe_search": {"youtube": True},
+            "pad": "",
+            ATTR_DETAILS_TRUNCATED: True,
+        }
+    )
+    attributes["pad"] = "x" * room
+    assert measure_bytes(attributes) > ATTRIBUTE_BUDGET_BYTES
+
+    fitted = apply_budget(
+        attributes,
+        (
+            _shrink_detail_list("new_hosts_7d", "hosts"),
+            _shrink_detail_list("new_hosts_24h", "hosts"),
+            _shrink_detail_list("doh_servers"),
+            suppress_keys("safe_search", "new_hosts_24h", "new_hosts_7d"),
+        ),
+    )
+
+    assert fitted["new_hosts_24h"]["count"] == 25
+    assert fitted["new_hosts_7d"]["count"] == 25
+    assert fitted["safe_search"] == {"youtube": True}
+    assert len(fitted["new_hosts_24h"]["hosts"]) + len(
+        fitted["new_hosts_7d"]["hosts"]
+    ) + len(fitted["doh_servers"]) < len(hosts) * 2 + len(servers)
     assert fitted[ATTR_DETAILS_TRUNCATED] is True
     assert measure_bytes(fitted) <= ATTRIBUTE_BUDGET_BYTES
 

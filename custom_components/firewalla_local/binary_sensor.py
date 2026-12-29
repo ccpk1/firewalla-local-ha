@@ -321,43 +321,53 @@ def _used_wan_percent(
 
 
 def _drop_wan_plan_additions(
-    attributes: dict[str, Any], _fits: FitCheck
-) -> dict[str, Any]:
-    """Strip WAN plan additions while keeping pre-existing usage rows.
+    plan_only_keys: frozenset[str] = frozenset(),
+) -> BudgetStep:
+    """Return a step shedding WAN plan additions without phantom rows.
 
-    ``total_bytes`` and ``data_plan`` shed as a group across every WAN record;
-    the original ``{download_bytes, upload_bytes}`` rows survive untouched.
+    ``total_bytes`` and ``data_plan`` shed as a group across usage rows while
+    the original ``{download_bytes, upload_bytes}`` rows survive untouched;
+    plan-only rows (which have no pre-existing contract) are removed instead
+    of being stripped down to null-usage phantoms.
     """
-    usage = attributes.get(ATTR_SYSTEM_CURRENT_WAN_USAGE)
-    if not isinstance(usage, dict):
-        return attributes
-    changed = False
-    stripped: dict[str, Any] = {}
-    for wan_name, record in usage.items():
-        if isinstance(record, dict) and (
-            "total_bytes" in record or "data_plan" in record
-        ):
-            stripped[wan_name] = {
-                key: value
-                for key, value in record.items()
-                if key in ("download_bytes", "upload_bytes")
-            }
-            changed = True
-        else:
-            stripped[wan_name] = record
-    if not changed:
-        return attributes
-    return {**attributes, ATTR_SYSTEM_CURRENT_WAN_USAGE: stripped}
+
+    def _step(attributes: dict[str, Any], _fits: FitCheck) -> dict[str, Any]:
+        usage = attributes.get(ATTR_SYSTEM_CURRENT_WAN_USAGE)
+        if not isinstance(usage, dict):
+            return attributes
+        changed = False
+        stripped: dict[str, Any] = {}
+        for wan_name, record in usage.items():
+            if wan_name in plan_only_keys:
+                changed = True
+                continue
+            if isinstance(record, dict) and (
+                "total_bytes" in record or "data_plan" in record
+            ):
+                stripped[wan_name] = {
+                    key: value
+                    for key, value in record.items()
+                    if key in ("download_bytes", "upload_bytes")
+                }
+                changed = True
+            else:
+                stripped[wan_name] = record
+        if not changed:
+            return attributes
+        return {**attributes, ATTR_SYSTEM_CURRENT_WAN_USAGE: stripped}
+
+    return _step
 
 
-def _shrink_alarm_detail_list(outer_key: str, inner_key: str) -> BudgetStep:
+def _shrink_detail_list(outer_key: str, inner_key: str | None = None) -> BudgetStep:
     """Return a step keeping the largest fitting prefix of one detail list.
 
-    The detail lives at ``attributes[outer_key][inner_key]`` and is either a
-    list (mappings, host labels, regions) or a keyed map (categories). The
-    surviving entries keep their published order; only a trailing prefix is
-    ever shed, converging with a binary search instead of re-serializing per
-    dropped entry.
+    The detail lives at ``attributes[outer_key]`` (a top-level list such as
+    the DoH servers) or at ``attributes[outer_key][inner_key]`` (either a
+    list such as mappings, host labels and regions, or a keyed map such as
+    categories). The surviving entries keep their published order; only a
+    trailing prefix is ever shed, converging with a binary search instead of
+    re-serializing per dropped entry.
     """
 
     def _prefix(count: int, values: Any) -> Any:
@@ -367,32 +377,43 @@ def _shrink_alarm_detail_list(outer_key: str, inner_key: str) -> BudgetStep:
         return values[:count]
 
     def _step(attributes: dict[str, Any], fits: FitCheck) -> dict[str, Any]:
-        section = attributes.get(outer_key)
-        if not isinstance(section, dict):
-            return attributes
-        values = section.get(inner_key)
-        if not isinstance(values, (dict, list)) or not values:
-            return attributes
+        if inner_key is None:
+            values: Any = attributes.get(outer_key)
+            if not isinstance(values, list) or not values:
+                return attributes
+
+            def _replace_top(trimmed: list[Any]) -> dict[str, Any]:
+                return {**attributes, outer_key: trimmed}
+
+            replace = _replace_top
+        else:
+            section = attributes.get(outer_key)
+            if not isinstance(section, dict):
+                return attributes
+            values = section.get(inner_key)
+            if not isinstance(values, (dict, list)) or not values:
+                return attributes
+
+            def _replace_section(trimmed: Any) -> dict[str, Any]:
+                return {
+                    **attributes,
+                    outer_key: {**section, inner_key: trimmed},
+                }
+
+            replace = _replace_section
         if fits(attributes):
             return attributes
         total = len(values)
         lo, hi = 0, total
         while lo < hi:
             mid = (lo + hi + 1) // 2
-            candidate = {
-                **attributes,
-                outer_key: {**section, inner_key: _prefix(mid, values)},
-            }
-            if fits(candidate):
+            if fits(replace(_prefix(mid, values))):
                 lo = mid
             else:
                 hi = mid - 1
         if lo == total:
             return attributes
-        return {
-            **attributes,
-            outer_key: {**section, inner_key: _prefix(lo, values)},
-        }
+        return replace(_prefix(lo, values))
 
     return _step
 
@@ -547,6 +568,7 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
         system_status = self.system_status
         booted_at = system_status.booted_at if system_status is not None else None
         tracker = _TruncationTracker()
+        plan_only_keys: set[str] = set()
         attributes: dict[str, object] = {
             **self.build_state_attributes(TRANS_KEY_PURPOSE_SYSTEM_BOOT_STATUS),
             **self.build_activity_basis_attributes(),
@@ -591,7 +613,9 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
                 system_status.wan_ips if system_status is not None else None
             ),
             ATTR_SYSTEM_WAN_ROUTING: self._build_wan_routing_attribute(),
-            ATTR_SYSTEM_CURRENT_WAN_USAGE: self._build_current_wan_usage_attribute(),
+            ATTR_SYSTEM_CURRENT_WAN_USAGE: self._build_current_wan_usage_attribute(
+                tracker, plan_only_keys
+            ),
             ATTR_SYSTEM_HOSTS_TOTAL: self.host_manager.count_total_devices(),
             ATTR_SYSTEM_HOSTS_ONLINE: self.host_manager.count_online_devices(),
             ATTR_SYSTEM_HOSTS_OFFLINE: self.host_manager.count_offline_devices(),
@@ -642,18 +666,22 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
                 tracker, NEW_HOSTS_7D_WINDOW_SECONDS
             ),
         }
-        # Shed in D9 order: Task 2/3 Gold extensions as a group first, then
-        # WAN plan additions (pre-existing usage rows survive), then the new
-        # Task 2/3 and Task 6 additions as one atomic group (timestamp pairs
-        # never split). Original Gold rows and pre-existing WAN usage rows
-        # are never shed: a pre-existing payload that alone exceeds the
-        # budget keeps its contract and only loses additions, with the
-        # marker set.
+        # Shed in D9 order: new-host labels, then the DoH server list, then
+        # Task 2/3 Gold extensions as a group, then WAN plan additions
+        # (pre-existing usage rows survive; plan-only rows drop cleanly),
+        # then the new Task 2/3, 6 and 7 additions as one atomic group
+        # (timestamp pairs never split). Original Gold rows and pre-existing
+        # WAN usage rows are never shed: a pre-existing payload that alone
+        # exceeds the budget keeps its contract and only loses additions,
+        # with the marker set.
         return apply_budget(
             attributes,
             (
+                _shrink_detail_list(ATTR_SYSTEM_NEW_HOSTS_7D, "hosts"),
+                _shrink_detail_list(ATTR_SYSTEM_NEW_HOSTS_24H, "hosts"),
+                _shrink_detail_list(ATTR_SYSTEM_DOH_SERVERS),
                 drop_gold_port_extensions(ATTR_SYSTEM_PORTS),
-                _drop_wan_plan_additions,
+                _drop_wan_plan_additions(frozenset(plan_only_keys)),
                 suppress_keys(
                     ATTR_SYSTEM_STP_ENABLED,
                     ATTR_SYSTEM_STP_PROTOCOL,
@@ -764,13 +792,16 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
         return interface_name
 
     def _build_current_wan_usage_attribute(
-        self,
+        self, tracker: _TruncationTracker, plan_only_keys: set[str]
     ) -> dict[str, dict[str, int | float | dict[str, int | float | None] | None]]:
         """Return the current WAN usage summary keyed by WAN name.
 
         Usage rows allocate labels first; data-plan rows join by UUID and
         take a plan-only row (null usage fields) without overwriting a label
-        an existing usage row already claimed.
+        an existing usage row already claimed. Plan-only labels bind to the
+        display-text limit and overlong or colliding identifiers skip with
+        the truncation marker; their keys land in ``plan_only_keys`` so the
+        D9 budget step can remove the rows instead of leaving phantoms.
         """
         usage_by_wan_name: dict[
             str, dict[str, int | float | dict[str, int | float | None] | None]
@@ -792,9 +823,26 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
         for plan in self.integration_manager.get_wan_data_plans():
             plan_label = usage_label_by_uuid.get(plan.wan_uuid)
             if plan_label is None:
-                plan_label = plan.wan_name or plan.wan_uuid
-                if plan_label in usage_by_wan_name:
+                if plan.wan_name is not None and plan.wan_name != plan.wan_uuid:
+                    bounded_name = tracker.bind(plan.wan_name)
+                    if (
+                        bounded_name is not None
+                        and bounded_name not in usage_by_wan_name
+                    ):
+                        plan_label = bounded_name
+                    else:
+                        plan_label = plan.wan_uuid
+                else:
+                    # No inventory name: the UUID is the identifier, so it
+                    # is length-checked raw rather than truncated.
                     plan_label = plan.wan_uuid
+                if (
+                    len(plan_label.encode("utf-8")) > DISPLAY_TEXT_BOUND_BYTES
+                    or plan_label in usage_by_wan_name
+                ):
+                    tracker.skip()
+                    continue
+                plan_only_keys.add(plan_label)
                 usage_by_wan_name[plan_label] = {
                     "download_bytes": None,
                     "upload_bytes": None,
@@ -846,11 +894,17 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
     def _build_new_hosts_attribute(
         self, tracker: _TruncationTracker, window_seconds: int
     ) -> dict[str, object] | None:
-        """Return the new-host window summary, or ``None`` when unknown."""
+        """Return the new-host window summary, or ``None`` when unknown.
+
+        The label list caps at twenty while ``count`` stays full, so a
+        capped window marks the truncation signal.
+        """
         result = self.host_manager.new_hosts_in_window(window_seconds)
         if result is None:
             return None
         count, labels = result
+        if count > len(labels):
+            tracker.skip()
         return {
             "count": count,
             "window_seconds": window_seconds,
@@ -1761,14 +1815,12 @@ class FirewallaAlarmActiveBinarySensor(FirewallaEntity, BinarySensorEntity):
         return apply_budget(
             attributes,
             (
-                _shrink_alarm_detail_list(ATTR_ALARM_UPNP_MAPPINGS, "mappings"),
-                _shrink_alarm_detail_list(ATTR_ALARM_WEAK_PASSWORDS, "weak_hosts"),
-                _shrink_alarm_detail_list(
+                _shrink_detail_list(ATTR_ALARM_UPNP_MAPPINGS, "mappings"),
+                _shrink_detail_list(ATTR_ALARM_WEAK_PASSWORDS, "weak_hosts"),
+                _shrink_detail_list(
                     ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY, "by_category"
                 ),
-                _shrink_alarm_detail_list(
-                    ATTR_ALARM_BLOCKED_INBOUND_TODAY, "top_regions"
-                ),
+                _shrink_detail_list(ATTR_ALARM_BLOCKED_INBOUND_TODAY, "top_regions"),
                 suppress_keys(
                     ATTR_ALARM_WEAK_PASSWORDS,
                     ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT,

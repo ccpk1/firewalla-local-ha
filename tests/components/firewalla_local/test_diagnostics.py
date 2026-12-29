@@ -400,7 +400,13 @@ async def test_get_config_entry_diagnostics_omits_task_branches(
                 coordinator=SimpleNamespace(
                     data=_sensitive_snapshot(),
                     last_init_payload={
-                        "hosts": [],
+                        "hosts": [
+                            {
+                                "mac": "AA:BB:CC:DD:EE:01",
+                                "firstFound": 1774285999.0,
+                                "lastActive": 1774285600.0,
+                            }
+                        ],
                         "monthlyDataUsageOnWans": {
                             "SENTINEL-PLAN-7f3a": {
                                 "totalDownload": 10,
@@ -483,6 +489,9 @@ async def test_get_config_entry_diagnostics_omits_task_branches(
 
     leaked = [value for value in sentinels if value in serialized]
     assert leaked == [], f"identifying values published in diagnostics: {leaked}"
+    # The host discovery timestamp is a numeric fingerprint, not a string,
+    # so it needs its own absence check end to end.
+    assert "1774285999.0" not in serialized
 
 
 async def test_get_config_entry_diagnostics_leaks_no_identifying_value(

@@ -3869,6 +3869,100 @@ async def test_alarm_active_missing_branches_are_unknown(
     assert system_state.attributes[ATTR_SYSTEM_NEW_HOSTS_7D] is None
 
 
+async def test_system_status_new_hosts_cap_marks_truncation(
+    hass: HomeAssistant,
+) -> None:
+    """Test a >20-host window keeps the full count with a truncation marker."""
+    entry = _setup_entry(hass)
+    hosts = [
+        _inventory_host(
+            f"AA:BB:CC:DD:EE:{index:02d}",
+            f"new-host-{index:02d}",
+            first_found=4990.0,
+        )
+        for index in range(25)
+    ]
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_inventory(*hosts),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    system_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_system_status_binary_sensor"
+    )
+    assert system_state is not None
+    window_24h = system_state.attributes[ATTR_SYSTEM_NEW_HOSTS_24H]
+    assert window_24h["count"] == 25
+    assert len(window_24h["hosts"]) == 20
+    assert system_state.attributes[ATTR_DETAILS_TRUNCATED] is True
+
+
+async def test_system_status_plan_only_wan_labels_bound_and_skip(
+    hass: HomeAssistant,
+) -> None:
+    """Test overlong plan-only WAN labels bound or skip with a marker."""
+    entry = _setup_entry(hass)
+    payload = _runtime_payload()
+    payload["networkConfig"] = {
+        "interface": {
+            "phy": {
+                # The inventory names this plan-only WAN with 129 bytes.
+                "eth0": {
+                    "meta": {
+                        "name": "n" * 129,
+                        "type": "wan",
+                        "uuid": "wan-uuid-long",
+                    }
+                }
+            }
+        }
+    }
+    payload["networkProfiles"] = {"wan-uuid-long": {"intf": "eth0"}}
+    payload["dataUsagePlan"] = {
+        "wanConfs": {
+            "wan-uuid-long": {"enable": True, "total": 1000, "date": 1},
+            # A 200-byte UUID cannot be keyed safely, so it skips entirely.
+            "u" * 200: {"enable": True, "total": 1000, "date": 1},
+        }
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_inventory(
+                _inventory_host("AA:BB:CC:DD:EE:01", "host", first_found=4990.0),
+            ),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    system_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_system_status_binary_sensor"
+    )
+    assert system_state is not None
+    usage = system_state.attributes[ATTR_SYSTEM_CURRENT_WAN_USAGE]
+    # The 129-byte inventory name bounds to the display limit; the 200-byte
+    # UUID row is gone entirely instead of leaving a phantom.
+    assert set(usage) == {"n" * 128}
+    assert usage["n" * 128]["data_plan"] is not None
+    assert "u" * 200 not in usage
+    assert system_state.attributes[ATTR_DETAILS_TRUNCATED] is True
+
+
 def _switch_payload() -> dict[str, object]:
     """Return a raw init payload with a Firewalla switch and one LAN."""
     return {
