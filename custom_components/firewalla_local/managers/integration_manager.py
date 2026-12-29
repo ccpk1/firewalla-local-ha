@@ -2937,6 +2937,45 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
 
             entity_registry.async_remove(entity_entry.entity_id)
 
+    async def async_reconcile_switch_health_entities(
+        self, asset_ids: tuple[str, ...]
+    ) -> None:
+        """Retain Switch Health entities for configured switches; prune retired.
+
+        A registered Switch Health survives while its switch stays configured,
+        even without live data; only a switch that no longer exists loses its
+        health entity. The scope stays tight to this entry's switch health
+        rows so rule and SSID switches are never touched.
+        """
+        entity_registry = er.async_get(self.coordinator.hass)
+        expected_unique_ids = {
+            self.build_entity_unique_id(
+                object_id=f"switch_{asset_id}_health",
+                suffix=ENTITY_SUFFIX_BINARY_SENSOR,
+            )
+            for asset_id in asset_ids
+        }
+
+        for entity_entry in er.async_entries_for_config_entry(
+            entity_registry,
+            self.entry.entry_id,
+        ):
+            if (
+                entity_entry.domain != PLATFORM_BINARY_SENSOR
+                or entity_entry.platform != DOMAIN
+            ):
+                continue
+            if not entity_entry.unique_id.startswith(f"{self.entry.entry_id}_switch_"):
+                continue
+            if not entity_entry.unique_id.endswith(
+                f"_health_{ENTITY_SUFFIX_BINARY_SENSOR}"
+            ):
+                continue
+            if entity_entry.unique_id in expected_unique_ids:
+                continue
+
+            entity_registry.async_remove(entity_entry.entity_id)
+
     async def async_reconcile_ssid_entities(
         self, profile_uuids: tuple[str, ...]
     ) -> None:

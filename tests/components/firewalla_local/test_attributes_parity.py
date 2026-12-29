@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.firewalla_local.const import (
@@ -255,8 +256,15 @@ def _parity_payload(
     switch_ports: int = 0,
     tagged_vlans: int = 3,
     ap_live: bool = True,
+    switch_live: bool = False,
+    switch_topology: bool = False,
 ) -> dict[str, Any]:
-    """Return a parity payload with an AP, a switch and one LAN."""
+    """Return a parity payload with an AP, a switch and one LAN.
+
+    ``switch_live`` adds a switchInfo record with all live fields and one
+    live port per configured port (first three up with speeds); the AP live
+    surface and ``switch_topology`` uplink tree are opt-in the same way.
+    """
     port_settings: dict[str, Any] = {}
     for port in range(1, switch_ports + 1):
         port_settings[str(port)] = {
@@ -301,7 +309,7 @@ def _parity_payload(
             "imageLastUpdateTs": 1774285600000,
             "lastConfigApplyTs": 1774285600,
         }
-    return {
+    result: dict[str, Any] = {
         "policyRules": [],
         "networkConfig": {
             "apc": {
@@ -331,9 +339,78 @@ def _parity_payload(
         },
         "assets": live,
     }
+    if switch_live:
+        speeds = {"1": 2500, "2": 1000, "3": 100}
+        result["switchInfo"] = {
+            "info": {
+                "asset-sw-1": {
+                    "mac": "02:00:00:00:02:01",
+                    "healthy": "Healthy",
+                    "version": "1.12.0",
+                    "model": "fwsw-B",
+                    "sysUptime": 86400,
+                    "systemStatus": {
+                        "firmwareVersion": "1.12.0",
+                        "modelName": "fwsw-B",
+                        "uptime": 86000,
+                        "budgetUtil": 114,
+                        "cpuUtil": {
+                            "usr": 100,
+                            "nice": 10,
+                            "sys": 50,
+                            "iowait": 20,
+                            "irq": 5,
+                            "soft": 5,
+                            "steal": 0,
+                            "guest": 0,
+                            "idle": 810,
+                        },
+                        "memUtil": {"total": 512, "used": 384, "free": 128},
+                    },
+                    "ports": [
+                        (
+                            {
+                                "port": str(port),
+                                "linkUp": True,
+                                "linkSpeed": speeds[str(port)],
+                            }
+                            if str(port) in speeds
+                            else {"port": str(port), "linkUp": False}
+                        )
+                        for port in range(1, switch_ports + 1)
+                    ],
+                }
+            },
+            "errors": [],
+        }
+    if switch_topology:
+        result["switchTopology"] = {
+            "info": {
+                "tree": [
+                    {
+                        "type": "firewalla",
+                        "mac": "aa:bb:cc:dd:ee:00",
+                        "name": "Firewalla",
+                        "child_port": "48",
+                        "children": [
+                            {
+                                "type": "switch",
+                                "mac": "02:00:00:00:02:01",
+                                "name": "Core Switch",
+                                "child_port": "1",
+                                "parent_port": "48",
+                            }
+                        ],
+                    }
+                ]
+            }
+        }
+    return result
 
 
-async def _setup_parity_entry(hass: HomeAssistant, payload: dict[str, Any]) -> None:
+async def _setup_parity_entry(
+    hass: HomeAssistant, payload: dict[str, Any]
+) -> MockConfigEntry:
     """Set up the parity entry with one patched init payload."""
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -356,6 +433,7 @@ async def _setup_parity_entry(hass: HomeAssistant, payload: dict[str, Any]) -> N
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
+    return entry
 
 
 def _parity_state_attributes(hass: HomeAssistant, entity_id: str) -> dict[Any, Any]:
@@ -823,5 +901,89 @@ async def test_switch_status_skips_overlong_port_key_with_marker(
     assert attributes[ATTR_DETAILS_TRUNCATED] is True
     assert set(attributes["ports"]) == {"1", "2", "3", "4"}
     assert attributes["ports"]["1"]["network"] == "Office LAN"
+    assert measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
+    assert measure_bytes(_ha_envelope(entity_id, attributes)) < HA_STATE_BUDGET_BYTES
+
+
+def _switch_health_attributes(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> dict[Any, Any]:
+    """Return integration attributes for the parity Switch Health entity."""
+    registry = er.async_get(hass)
+    entity_id = registry.async_get_entity_id(
+        "binary_sensor",
+        DOMAIN,
+        f"{entry.entry_id}_switch_asset-sw-1_health_binary_sensor",
+    )
+    assert entity_id is not None
+    state = hass.states.get(entity_id)
+    assert state is not None
+    return _integration_attributes(dict(state.attributes))
+
+
+@pytest.mark.parametrize("switch_ports", [10, 48])
+async def test_switch_status_live_ports_fit_unmarked(
+    hass: HomeAssistant, switch_ports: int
+) -> None:
+    """Test live 10-port and 48-port switch maps fit both budgets unmarked."""
+    await _setup_parity_entry(
+        hass,
+        _parity_payload(
+            switch_ports=switch_ports,
+            tagged_vlans=3,
+            switch_live=True,
+            switch_topology=True,
+        ),
+    )
+
+    entity_id = "binary_sensor.core_switch_switch_status"
+    attributes = _parity_state_attributes(hass, entity_id)
+
+    assert ATTR_DETAILS_TRUNCATED not in attributes
+    assert len(attributes["ports"]) == switch_ports
+    assert attributes["ports"]["1"]["link"] == "up"
+    assert attributes["ports"]["1"]["speed_mbps"] == 2500
+    assert attributes["ports"]["1"]["network"] == "Office LAN"
+    assert attributes["cpu_usage_percent"] == 19.0
+    assert attributes["free_memory_percent"] == 25.0
+    assert attributes["uptime_seconds"] == 86400
+    assert attributes["switch_agent_version"] == "1.12.0"
+    assert attributes["switch_live_firmware_version"] == "1.12.0"
+    assert attributes["poe_budget_util"] == 114
+    assert attributes["uplink_port"] == 1
+    assert attributes["upstream_type"] == "firewalla"
+    assert attributes["upstream_mac"] == "aa:bb:cc:dd:ee:00"
+    assert attributes["upstream_name"] == "Firewalla"
+    assert attributes["upstream_port"] == 48
+    assert measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
+    assert measure_bytes(_ha_envelope(entity_id, attributes)) < HA_STATE_BUDGET_BYTES
+
+
+async def test_switch_health_fits_unmarked(hass: HomeAssistant) -> None:
+    """Test the Switch Health dictionary fits both budgets unmarked."""
+    entry = await _setup_parity_entry(
+        hass, _parity_payload(switch_ports=10, tagged_vlans=3, switch_live=True)
+    )
+
+    attributes = _switch_health_attributes(hass, entry)
+    assert attributes["healthy"] == "Healthy"
+    assert ATTR_DETAILS_TRUNCATED not in attributes
+    assert measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
+
+
+async def test_switch_status_live_oversized_sheds_with_marker(
+    hass: HomeAssistant,
+) -> None:
+    """Test an oversized live switch map sheds trailing ports and marks."""
+    await _setup_parity_entry(
+        hass, _parity_payload(switch_ports=150, tagged_vlans=3, switch_live=True)
+    )
+
+    entity_id = "binary_sensor.core_switch_switch_status"
+    attributes = _parity_state_attributes(hass, entity_id)
+
+    assert attributes[ATTR_DETAILS_TRUNCATED] is True
+    assert 0 < len(attributes["ports"]) < 150
+    assert attributes["cpu_usage_percent"] == 19.0
     assert measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
     assert measure_bytes(_ha_envelope(entity_id, attributes)) < HA_STATE_BUDGET_BYTES

@@ -521,6 +521,39 @@
           "ip_address": {
             "name": "IP address"
           },
+          "cpu_usage_percent": {
+            "name": "CPU usage"
+          },
+          "free_memory_percent": {
+            "name": "Free memory"
+          },
+          "uptime_seconds": {
+            "name": "Uptime (epoch)"
+          },
+          "switch_agent_version": {
+            "name": "Switch agent version"
+          },
+          "switch_live_firmware_version": {
+            "name": "Switch live firmware version"
+          },
+          "poe_budget_util": {
+            "name": "PoE budget utilization"
+          },
+          "uplink_port": {
+            "name": "Uplink port"
+          },
+          "upstream_type": {
+            "name": "Upstream type"
+          },
+          "upstream_mac": {
+            "name": "Upstream MAC"
+          },
+          "upstream_name": {
+            "name": "Upstream name"
+          },
+          "upstream_port": {
+            "name": "Upstream port"
+          },
           "ports": {
             "name": "Ports"
           },
@@ -531,6 +564,23 @@
             "name": "Purpose",
             "state": {
               "purpose_switch_status": "Shows whether the Firewalla switch is configured and exposes its status"
+            }
+          }
+        }
+      },
+      "switch_health": {
+        "name": "Switch Health",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "healthy": {
+            "name": "Health state"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_switch_health": "Shows whether the Firewalla switch reports an unhealthy condition"
             }
           }
         }

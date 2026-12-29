@@ -3872,3 +3872,114 @@ async def test_ap_pre_existing_attributes_survive_oversized_payload(
     ):
         assert addition not in state.attributes
     assert measure_bytes(dict(state.attributes)) <= ATTRIBUTE_BUDGET_BYTES
+
+
+async def test_switch_status_merges_configured_and_live_ports(
+    hass: HomeAssistant,
+) -> None:
+    """Test Switch Status unions config and live keys with numeric order."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+    )
+    entry.add_to_hass(hass)
+
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "asset-sw-9": {
+                        "model": "FWSW-B",
+                        "sysConfig": {"name": "Merge Switch"},
+                        "switchSysConfig": {
+                            "portSettings": {
+                                "1": {
+                                    "pvid": 10,
+                                    "untagged": [10],
+                                    "tagged": [20],
+                                    "app": {"lanUid": "lan-uuid-9"},
+                                },
+                                "2": {"pvid": 1, "untagged": [], "tagged": []},
+                            }
+                        },
+                    }
+                }
+            },
+            "interface": {
+                "vlan": {
+                    "bond0.10": {
+                        "meta": {
+                            "name": "Office LAN",
+                            "uuid": "lan-uuid-9",
+                            "type": "lan",
+                        },
+                        "intf": "bond0",
+                    }
+                }
+            },
+        },
+        "switchInfo": {
+            "info": {
+                "asset-sw-9": {
+                    "mac": "02:00:00:00:09:01",
+                    "healthy": "Healthy",
+                    "version": "1.12.0",
+                    "systemStatus": {
+                        "firmwareVersion": "1.12.0",
+                        "budgetUtil": 60,
+                    },
+                    "ports": [
+                        {"port": "1", "linkUp": True, "linkSpeed": 2500},
+                        {"port": "2", "linkUp": False, "linkSpeed": 1000},
+                        {"port": "sfp+", "linkUp": True, "linkSpeed": 10000},
+                    ],
+                }
+            },
+            "errors": [],
+        },
+    }
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    status_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_ap_asset-sw-9_system_status_binary_sensor"
+    )
+
+    assert status_state is not None
+    ports = status_state.attributes[ATTR_SWITCH_PORTS]
+    # Merged record: live link/speed plus configured VLAN fields.
+    assert ports["1"] == {
+        "link": "up",
+        "speed_mbps": 2500,
+        "pvid": 10,
+        "untagged": [10],
+        "tagged": [20],
+        "network": "Office LAN",
+    }
+    # Down live link forces the reported speed to null.
+    assert ports["2"]["link"] == "down"
+    assert ports["2"]["speed_mbps"] is None
+    assert ports["2"]["pvid"] == 1
+    # Live-only labels sort after digit keys and omit VLAN fields.
+    assert ports["sfp+"] == {"link": "up", "speed_mbps": 10000}
+    assert list(ports) == ["1", "2", "sfp+"]

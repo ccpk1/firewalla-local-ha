@@ -1352,6 +1352,9 @@ class FirewallaWirelessManager(FirewallaBaseManager):
             if asset_id in live_by_switch:
                 continue
             live_by_switch[asset_id] = self._build_switch_live(asset_id, raw_record)
+            record_mac = _format_valid_mac(raw_record.get(_RAW_MAC_KEY))
+            if record_mac is not None:
+                self._ap_lookup.setdefault(record_mac, asset_id)
         return live_by_switch
 
     def _build_switch_live(
