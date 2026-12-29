@@ -2200,6 +2200,39 @@ def test_get_system_ports_requires_all_three_error_parts() -> None:
     assert ports["eth1"].errors is None
 
 
+def test_get_system_ports_rejects_fractional_floats() -> None:
+    """Test fractional floats are absent rather than silently floored."""
+    manager = _system_ports_manager(
+        {
+            "eth0": {
+                "carrier": "1",
+                "speed": 1000.9,
+                "linkDown": 3.9,
+                "rxError": 1.5,
+                "txError": 0,
+                "crcError": 0,
+            },
+            "eth1": {
+                "carrier": "1",
+                "speed": "1000",
+                "linkDown": 3.0,
+                "rxError": 1,
+                "txError": 2.0,
+                "crcError": 3,
+            },
+        }
+    )
+
+    ports = manager.get_system_ports()
+
+    assert ports["eth0"].speed_mbps is None
+    assert ports["eth0"].link_drops is None
+    assert ports["eth0"].errors is None
+    assert ports["eth1"].speed_mbps == 1000
+    assert ports["eth1"].link_drops == 3
+    assert ports["eth1"].errors == 6
+
+
 def test_system_status_prefers_runtime_fan_speed_then_payload() -> None:
     """Test fanSpeed falls back to the init payload and rejects negatives."""
     manager = _build_manager(_talker_snapshot())

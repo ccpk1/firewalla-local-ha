@@ -16,6 +16,7 @@ from custom_components.firewalla_local.utils.values import (
     normalized_epoch_seconds,
     normalized_float,
     normalized_int,
+    normalized_integral_int,
     normalized_number,
     normalized_string,
 )
@@ -240,6 +241,38 @@ def test_a_non_finite_float_is_not_an_integer() -> None:
     """`nan` and `inf` are floats that `int()` raises on, so they are absent."""
     assert normalized_int(float("nan")) is None
     assert normalized_int(float("inf")) is None
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(3, 3, id="int"),
+        pytest.param(3.0, 3, id="integral_float"),
+        pytest.param("42", 42, id="integral_string"),
+        pytest.param(" 7 ", 7, id="padded_string"),
+        pytest.param(0, 0, id="zero_is_data"),
+        pytest.param(-1, -1, id="negative_kept_for_caller_policy"),
+        pytest.param(True, None, id="bool_rejected"),
+        pytest.param(False, None, id="bool_false_rejected"),
+        pytest.param(2.5, None, id="fractional_float_rejected"),
+        pytest.param(2500.7, None, id="fractional_rpm_rejected"),
+        pytest.param(float("nan"), None, id="nan_rejected"),
+        pytest.param(float("inf"), None, id="inf_rejected"),
+        pytest.param("2.5", None, id="fractional_string_rejected"),
+        pytest.param("bad", None, id="garbage_rejected"),
+        pytest.param(None, None, id="none_rejected"),
+    ],
+)
+def test_normalized_integral_int_rejects_truncation(
+    value: object, expected: int | None
+) -> None:
+    """Test counts, ports and VLAN ids never silently floor fractions.
+
+    A fractional float the truncating coercer would floor is absent instead
+    of wrong; integral floats and strings still parse, and sign policy stays
+    with the caller.
+    """
+    assert normalized_integral_int(value) == expected
 
 
 @pytest.mark.parametrize(

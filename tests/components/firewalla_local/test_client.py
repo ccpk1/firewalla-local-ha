@@ -3304,7 +3304,9 @@ async def test_a_malformed_flow_page_raises_rather_than_returning_nothing(
     [
         pytest.param(2500, 2500, id="valid_rpm"),
         pytest.param("2500", 2500, id="numeric_string"),
+        pytest.param(2500.0, 2500, id="integral_float"),
         pytest.param(0, 0, id="zero_is_data"),
+        pytest.param(2500.7, None, id="fractional_float_absent"),
         pytest.param(-1, None, id="negative_sentinel_absent"),
         pytest.param("bad", None, id="garbage_absent"),
         pytest.param(True, None, id="bool_absent"),

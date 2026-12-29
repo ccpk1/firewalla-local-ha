@@ -217,6 +217,23 @@ def normalized_epoch_seconds(value: object) -> float | None:
     return seconds
 
 
+def normalized_integral_int(value: object) -> int | None:
+    """Return an integer only when no fractional part would be truncated.
+
+    Counts, ports and VLAN ids must be integral: a fractional float the
+    truncating coercer would silently floor is absent instead of wrong.
+    Accepts ints, integral floats (``3.0``) and integral numeric strings;
+    rejects ``bool``, non-finite floats and non-integral floats (``2.5``).
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, float):
+        if not isfinite(value) or not value.is_integer():
+            return None
+        return int(value)
+    return normalized_int(value)
+
+
 def _parse_instant(value: str) -> datetime | None:
     """Return an aware UTC datetime for one ISO 8601 string, or ``None``.
 

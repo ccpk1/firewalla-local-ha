@@ -21,6 +21,7 @@ from ..utils.values import (
     normalized_epoch_seconds,
     normalized_float,
     normalized_int,
+    normalized_integral_int,
     normalized_number,
     normalized_string,
 )
@@ -176,27 +177,14 @@ def _as_bool(value: object) -> bool | None:
     return normalized_bool(value)
 
 
-def _as_integral_int(value: object) -> int | None:
-    """Return an integer only when no fractional part would be truncated.
-
-    Counts, ports and VLAN ids must be integral: a fractional input that the
-    truncating coercer would silently floor is absent instead of wrong.
-    """
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, float):
-        if not value.is_integer():
-            return None
-        return int(value)
-    return normalized_int(value)
-
-
 def _as_int_list(value: object) -> tuple[int, ...]:
     """Return integral ints from a list payload, skipping malformed members."""
     if not isinstance(value, list):
         return ()
     return tuple(
-        item for item in (_as_integral_int(raw) for raw in value) if item is not None
+        item
+        for item in (normalized_integral_int(raw) for raw in value)
+        if item is not None
     )
 
 
@@ -770,7 +758,7 @@ class FirewallaWirelessManager(FirewallaBaseManager):
             )
             setting = FirewallaSwitchPortSetting(
                 port=port_num,
-                pvid=_as_integral_int(raw_port_value.get(_RAW_PVID_KEY)),
+                pvid=normalized_integral_int(raw_port_value.get(_RAW_PVID_KEY)),
                 untagged=_as_int_list(raw_port_value.get(_RAW_UNTAGGED_KEY)),
                 tagged=_as_int_list(raw_port_value.get(_RAW_TAGGED_KEY)),
                 lan_uid=lan_uid,
@@ -989,7 +977,7 @@ class FirewallaWirelessManager(FirewallaBaseManager):
             latency = _as_float(raw_live.get(_RAW_LATENCY_TO_CONTROLLER_KEY))
             latency_ms = latency if latency is not None and latency >= 0.0 else None
 
-            ecm_conn = _as_integral_int(raw_live.get(_RAW_ECM_CONN_COUNT_KEY))
+            ecm_conn = normalized_integral_int(raw_live.get(_RAW_ECM_CONN_COUNT_KEY))
             ecm_conn_count = (
                 ecm_conn if ecm_conn is not None and ecm_conn >= 0 else None
             )
@@ -1130,9 +1118,9 @@ class FirewallaWirelessManager(FirewallaBaseManager):
             if not isinstance(raw_port, dict):
                 continue
             connected = _as_bool(raw_port.get(_RAW_CONNECTED_KEY))
-            speed = _as_integral_int(raw_port.get(_RAW_LINK_SPEED_KEY))
-            tx = _as_integral_int(raw_port.get(_RAW_TX_BYTES_KEY))
-            rx = _as_integral_int(raw_port.get(_RAW_RX_BYTES_KEY))
+            speed = normalized_integral_int(raw_port.get(_RAW_LINK_SPEED_KEY))
+            tx = normalized_integral_int(raw_port.get(_RAW_TX_BYTES_KEY))
+            rx = normalized_integral_int(raw_port.get(_RAW_RX_BYTES_KEY))
             ports[port_name] = FirewallaAccessPointPortLive(
                 port=port_name,
                 connected=connected,

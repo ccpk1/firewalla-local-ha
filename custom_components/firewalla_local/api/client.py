@@ -71,6 +71,7 @@ from ..utils.values import (
     normalized_bool,
     normalized_float,
     normalized_int,
+    normalized_integral_int,
     normalized_packet_loss_percent,
 )
 from .crypto import aes256_cbc_decrypt_from_base64, aes256_cbc_encrypt_to_base64
@@ -2908,8 +2909,12 @@ class FirewallaApiClient:
         return normalized_int(value)
 
     def _coerce_non_negative_int(self, value: object) -> int | None:
-        """Coerce a non-negative integer, treating negative sentinels as absent."""
-        parsed = self._coerce_int(value)
+        """Coerce a non-negative integer, treating negative sentinels as absent.
+
+        Uses the shared integral policy so a fractional float is absent
+        rather than silently floored.
+        """
+        parsed = normalized_integral_int(value)
         return parsed if parsed is not None and parsed >= 0 else None
 
     def _coerce_boolish(self, value: object) -> bool | None:

@@ -100,6 +100,7 @@ from ..utils.values import (
     normalized_bool,
     normalized_float,
     normalized_int,
+    normalized_integral_int,
     normalized_number,
     normalized_string,
 )
@@ -927,20 +928,20 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 continue
             carrier = raw_state.get("carrier")
             connected = isinstance(carrier, str) and carrier.strip() == "1"
-            parsed_speed = normalized_int(raw_state.get("speed"))
+            parsed_speed = normalized_integral_int(raw_state.get("speed"))
             speed_mbps = (
                 parsed_speed if parsed_speed is not None and parsed_speed > 0 else None
             )
             raw_address = raw_state.get("address")
             mac = raw_address if isinstance(raw_address, str) else None
-            parsed_drops = normalized_int(raw_state.get("linkDown"))
+            parsed_drops = normalized_integral_int(raw_state.get("linkDown"))
             link_drops = (
                 parsed_drops if parsed_drops is not None and parsed_drops >= 0 else None
             )
             error_parts = [
                 value
                 for key in ("rxError", "txError", "crcError")
-                if (value := normalized_int(raw_state.get(key))) is not None
+                if (value := normalized_integral_int(raw_state.get(key))) is not None
                 and value >= 0
             ]
             errors = sum(error_parts) if len(error_parts) == 3 else None

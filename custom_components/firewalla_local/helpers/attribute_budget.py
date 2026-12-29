@@ -71,17 +71,86 @@ def bound_text(
 def drop_trailing_records(ports_key: str) -> BudgetStep:
     """Return a step shedding trailing records of one ports map.
 
-    Records shed last in stable (sorted-key) order, one per application, so
-    repeated passes converge on a fitting dictionary without reordering it.
+    The numerically- or lexically-last record sheds first, one per
+    application, so repeated passes converge on a fitting dictionary. The
+    surviving records keep their original relative order.
     """
 
     def _step(attributes: dict[str, Any]) -> dict[str, Any]:
         ports = attributes.get(ports_key)
         if not isinstance(ports, dict) or not ports:
             return attributes
-        trimmed = dict(sorted(ports.items()))
-        trimmed.popitem()
+        victim = max(ports, key=_record_order_key)
+        trimmed = {key: value for key, value in ports.items() if key != victim}
         return {**attributes, ports_key: trimmed}
+
+    return _step
+
+
+def _record_order_key(name: object) -> tuple[int, int, str]:
+    """Order port records numerically for digit keys, lexically otherwise.
+
+    Switch ports are decimal strings, so a lexicographic sort would shed
+    ``"9"`` before ``"10"``. Digit keys compare by value first; anything
+    else (``"eth0"``, unexpected shapes) keeps lexical order after them.
+    """
+    if isinstance(name, str):
+        try:
+            return (0, int(name), name)
+        except ValueError:
+            pass
+    return (1, 0, str(name))
+
+
+#: Original Gold port row contract: these keys are never shed from System
+#: Status. Extensions shed as a group first; additions suppress next.
+GOLD_PORT_ORIGINAL_KEYS: Final = frozenset({"link", "speed_mbps", "mac"})
+
+
+def drop_gold_port_extensions(ports_key: str) -> BudgetStep:
+    """Return a step stripping Gold port extension fields as one group.
+
+    ``duplex``, ``link_drops`` and ``errors`` shed together across every port
+    record while the original ``{link, speed_mbps, mac}`` rows survive
+    untouched.
+    """
+
+    def _step(attributes: dict[str, Any]) -> dict[str, Any]:
+        ports = attributes.get(ports_key)
+        if not isinstance(ports, dict):
+            return attributes
+        changed = False
+        stripped: dict[str, Any] = {}
+        for name, record in ports.items():
+            if isinstance(record, dict) and any(
+                key not in GOLD_PORT_ORIGINAL_KEYS for key in record
+            ):
+                stripped[name] = {
+                    key: value
+                    for key, value in record.items()
+                    if key in GOLD_PORT_ORIGINAL_KEYS
+                }
+                changed = True
+            else:
+                stripped[name] = record
+        if not changed:
+            return attributes
+        return {**attributes, ports_key: stripped}
+
+    return _step
+
+
+def suppress_keys(*keys: str) -> BudgetStep:
+    """Return a step removing the listed keys as one atomic group.
+
+    Paired keys (a timestamp and its epoch twin) are passed together so a
+    pair is never split: either the whole group publishes or none of it does.
+    """
+
+    def _step(attributes: dict[str, Any]) -> dict[str, Any]:
+        if not any(key in attributes for key in keys):
+            return attributes
+        return {key: value for key, value in attributes.items() if key not in keys}
 
     return _step
 

@@ -215,7 +215,9 @@ from .entity import FirewallaEntity
 from .helpers.attribute_budget import (
     apply_budget,
     cap_vlan_lists,
+    drop_gold_port_extensions,
     drop_trailing_records,
+    suppress_keys,
 )
 from .helpers.usage_report import serialize_usage_summary
 from .helpers.wan_publish import serialize_wan_health, serialize_wan_routing
@@ -414,9 +416,29 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
             ),
             **self._build_controller_attributes(),
         }
+        # Shed in D9 order: Task 2/3 Gold extensions as a group first, then
+        # the new Task 2/3 additions as one atomic group (timestamp pairs
+        # never split). Original Gold rows are never shed: a pre-existing
+        # payload that alone exceeds the budget keeps its contract and only
+        # loses additions, with the marker set.
         return apply_budget(
             attributes,
-            (drop_trailing_records(ATTR_SYSTEM_PORTS),),
+            (
+                drop_gold_port_extensions(ATTR_SYSTEM_PORTS),
+                suppress_keys(
+                    ATTR_SYSTEM_STP_ENABLED,
+                    ATTR_SYSTEM_STP_PROTOCOL,
+                    ATTR_SYSTEM_STORM_CONTROL,
+                    ATTR_SYSTEM_FLOW_CONTROL,
+                    ATTR_SYSTEM_LLDP_ENABLED,
+                    ATTR_SYSTEM_WIFI_AUTO_STEER,
+                    ATTR_SYSTEM_WIFI_AUTO_OPTIMIZE,
+                    ATTR_SYSTEM_WIFI_DFS_CHANNELS,
+                    ATTR_SYSTEM_FAN_SPEED_RPM,
+                    ATTR_SYSTEM_BOOTED_AT,
+                    ATTR_SYSTEM_BOOTED_AT_TIMESTAMP,
+                ),
+            ),
             marker_key=ATTR_DETAILS_TRUNCATED,
         )
 
@@ -443,14 +465,17 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
         """
         updated_at = self.coordinator.last_runtime_data_updated_at
         if uptime_seconds is None or uptime_seconds < 0 or updated_at is None:
+            self._last_booted_at = None
             return None
         boot_epoch = updated_at.timestamp() - uptime_seconds
         if boot_epoch <= 0:
+            self._last_booted_at = None
             return None
         rounded_epoch = round(boot_epoch / 60) * 60
         try:
             candidate = datetime.fromtimestamp(rounded_epoch, tz=UTC)
         except (OverflowError, OSError, ValueError):
+            self._last_booted_at = None
             return None
         if (
             self._last_booted_at is not None

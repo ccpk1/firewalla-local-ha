@@ -18,8 +18,20 @@ from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.firewalla_local.const import (
+    ATTR_AP_PORTS,
     ATTR_DETAILS_TRUNCATED,
+    ATTR_SYSTEM_BOOTED_AT,
+    ATTR_SYSTEM_BOOTED_AT_TIMESTAMP,
+    ATTR_SYSTEM_FAN_SPEED_RPM,
+    ATTR_SYSTEM_FLOW_CONTROL,
+    ATTR_SYSTEM_LLDP_ENABLED,
     ATTR_SYSTEM_PORTS,
+    ATTR_SYSTEM_STORM_CONTROL,
+    ATTR_SYSTEM_STP_ENABLED,
+    ATTR_SYSTEM_STP_PROTOCOL,
+    ATTR_SYSTEM_WIFI_AUTO_OPTIMIZE,
+    ATTR_SYSTEM_WIFI_AUTO_STEER,
+    ATTR_SYSTEM_WIFI_DFS_CHANNELS,
     CONF_AID,
     CONF_EID,
     CONF_GID,
@@ -35,14 +47,32 @@ from custom_components.firewalla_local.helpers.attribute_budget import (
     bound_text,
     cap_list,
     cap_vlan_lists,
+    drop_gold_port_extensions,
     drop_trailing_records,
     measure_bytes,
+    suppress_keys,
 )
 from custom_components.firewalla_local.models import (
     FirewallaApplianceIdentityInput,
     FirewallaApplianceRuntimeInput,
     FirewallaHostRuntime,
     FirewallaRuntimeSnapshot,
+)
+
+#: New Task 2/3 System Status additions shed as one atomic group, timestamp
+#: pairs never split.
+_SUPPRESSED_ADDITION_KEYS: Final = (
+    ATTR_SYSTEM_STP_ENABLED,
+    ATTR_SYSTEM_STP_PROTOCOL,
+    ATTR_SYSTEM_STORM_CONTROL,
+    ATTR_SYSTEM_FLOW_CONTROL,
+    ATTR_SYSTEM_LLDP_ENABLED,
+    ATTR_SYSTEM_WIFI_AUTO_STEER,
+    ATTR_SYSTEM_WIFI_AUTO_OPTIMIZE,
+    ATTR_SYSTEM_WIFI_DFS_CHANNELS,
+    ATTR_SYSTEM_FAN_SPEED_RPM,
+    ATTR_SYSTEM_BOOTED_AT,
+    ATTR_SYSTEM_BOOTED_AT_TIMESTAMP,
 )
 
 
@@ -400,7 +430,12 @@ async def test_system_status_serializes_deterministically(
 async def test_oversized_port_map_sheds_with_marker(
     hass: HomeAssistant,
 ) -> None:
-    """Test an oversized port map sheds trailing records, never silently."""
+    """Test an oversized original-only port map keeps its contract.
+
+    Shedding strips the extension keys first, then suppresses the new
+    additions, but never the original Gold rows. A pre-existing payload that
+    alone exceeds the budget is reported with the marker set.
+    """
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="license-123",
@@ -436,18 +471,11 @@ async def test_oversized_port_map_sheds_with_marker(
     attributes = _integration_attributes(dict(state.attributes))
 
     assert attributes[ATTR_DETAILS_TRUNCATED] is True
-    assert attributes[ATTR_SYSTEM_PORTS]
-    assert measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
-    ha_state = {
-        "entity_id": "binary_sensor.firewalla_system_status",
-        "state": "on",
-        "attributes": {
-            **attributes,
-            "device_class": "connectivity",
-            "friendly_name": "Firewalla System Status",
-        },
-    }
-    assert measure_bytes(ha_state) < HA_STATE_BUDGET_BYTES
+    assert len(attributes[ATTR_SYSTEM_PORTS]) == 200
+    for record in attributes[ATTR_SYSTEM_PORTS].values():
+        assert set(record) == {"link", "speed_mbps", "mac"}
+    for addition in _SUPPRESSED_ADDITION_KEYS:
+        assert addition not in attributes
 
 
 async def test_ap_status_fits_both_budgets_unmarked(
@@ -525,3 +553,102 @@ async def test_switch_status_serializes_deterministically(
 
     assert first == second
     assert measure_bytes(first) == measure_bytes(second)
+
+
+def _full_gold_record(port: str) -> dict[str, Any]:
+    """Return one Gold port record with real extension values."""
+    return {
+        "link": "up",
+        "speed_mbps": 1000,
+        "mac": "20:6D:31:01:5E:DD",
+        "duplex": "full",
+        "link_drops": 3,
+        "errors": 6,
+    }
+
+
+def test_gold_port_extensions_shed_as_group() -> None:
+    """Test Gold extensions shed together while original rows survive.
+
+    A moderately oversized map fits once the extension fields drop, so the
+    new additions (flags, fan, boot pair) stay published and marked only by
+    the extension shed.
+    """
+    ports = {f"eth{i}": _full_gold_record(f"eth{i}") for i in range(120)}
+    attributes: dict[str, Any] = {
+        "ports": ports,
+        "stp_enabled": True,
+        "fan_speed_rpm": 2500,
+        "booted_at": "2026-06-22T01:33:00+00:00",
+        "booted_at_timestamp": 1774285600,
+    }
+    assert measure_bytes(attributes) > ATTRIBUTE_BUDGET_BYTES
+
+    fitted = apply_budget(
+        attributes,
+        (
+            drop_gold_port_extensions("ports"),
+            suppress_keys(
+                "stp_enabled",
+                "fan_speed_rpm",
+                "booted_at",
+                "booted_at_timestamp",
+            ),
+        ),
+    )
+
+    assert fitted[ATTR_DETAILS_TRUNCATED] is True
+    assert len(fitted["ports"]) == 120
+    for record in fitted["ports"].values():
+        assert set(record) == {"link", "speed_mbps", "mac"}
+    assert fitted["stp_enabled"] is True
+    assert fitted["fan_speed_rpm"] == 2500
+    assert fitted["booted_at_timestamp"] == 1774285600
+    assert measure_bytes(fitted) <= ATTRIBUTE_BUDGET_BYTES
+
+
+def test_drop_trailing_records_pops_numerically_last() -> None:
+    """Test digit port keys shed in numeric order, not lexical order.
+
+    Lexicographic order would shed ``"9"`` before ``"10"``; the shed order
+    must pop ``"12"``, ``"11"``, ``"10"`` before ``"9"``.
+    """
+    ports = {str(port): {"link": "up"} for port in range(1, 13)}
+    attributes: dict[str, Any] = {"ports": ports}
+    step = drop_trailing_records("ports")
+
+    for victim in ("12", "11", "10"):
+        attributes = step(dict(attributes))
+        assert victim not in attributes["ports"]
+        assert "9" in attributes["ports"]
+    assert list(attributes["ports"]) == [str(port) for port in range(1, 10)]
+
+
+async def test_ap_status_sheds_ports_with_marker(
+    hass: HomeAssistant,
+) -> None:
+    """Test an oversized AP port map sheds trailing ports and marks."""
+    payload = _parity_payload(switch_ports=0)
+    assert isinstance(payload["assets"], dict)
+    assert isinstance(payload["assets"]["asset-ap-1"], dict)
+    payload["assets"]["asset-ap-1"]["eths"] = {
+        f"eth{i}": {
+            "connected": True,
+            "linkState": "up",
+            "linkSpeed": 2500,
+            "txBytes": 1000,
+            "rxBytes": 2000,
+        }
+        for i in range(150)
+    }
+    await _setup_parity_entry(hass, payload)
+
+    entity_id = "binary_sensor.main_floor_ap_status"
+    attributes = _parity_state_attributes(hass, entity_id)
+
+    assert attributes[ATTR_DETAILS_TRUNCATED] is True
+    assert attributes[ATTR_AP_PORTS]
+    assert len(attributes[ATTR_AP_PORTS]) < 150
+    assert attributes["uplink_mac"] == "7c:10:c9:11:22:33"
+    assert measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
+    assert measure_bytes(_ha_envelope(entity_id, attributes)) < HA_STATE_BUDGET_BYTES

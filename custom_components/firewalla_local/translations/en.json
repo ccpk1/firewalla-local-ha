@@ -492,6 +492,9 @@
           "booted_at_timestamp": {
             "name": "Booted at (epoch)"
           },
+          "details_truncated": {
+            "name": "Details truncated"
+          },
           "purpose": {
             "name": "Purpose",
             "state": {

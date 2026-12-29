@@ -103,6 +103,7 @@ from custom_components.firewalla_local.const import (
     ATTR_SYSTEM_BLUETOOTH_MAC,
     ATTR_SYSTEM_BOOTED_AT,
     ATTR_SYSTEM_BOOTED_AT_TIMESTAMP,
+    ATTR_SYSTEM_DISK_USAGE_PERCENT_BY_MOUNT,
     ATTR_SYSTEM_FAN_SPEED_RPM,
     ATTR_SYSTEM_FLOW_CONTROL,
     ATTR_SYSTEM_LLDP_ENABLED,
@@ -158,6 +159,7 @@ from custom_components.firewalla_local.helpers.device_registry import (
 from custom_components.firewalla_local.models import (
     FirewallaApplianceIdentityInput,
     FirewallaApplianceRuntimeInput,
+    FirewallaDiskUsageInput,
     FirewallaHostRuntime,
     FirewallaRuntimeSnapshot,
 )
@@ -3486,3 +3488,255 @@ async def test_switch_status_replaces_ap_status_for_switches(
     ):
         assert ap_radio_key not in state.attributes
     assert ATTR_DETAILS_TRUNCATED not in state.attributes
+
+
+def _disk_snapshot(*mounts: str) -> FirewallaRuntimeSnapshot:
+    """Return a snapshot carrying disk usage for the requested mounts."""
+    return FirewallaRuntimeSnapshot(
+        appliance_identity=FirewallaApplianceIdentityInput(
+            host="192.168.200.1",
+            group_name="Firewalla",
+            device_name=None,
+            model="gold",
+            serial_number="serial-123",
+            software_version="1.0.0",
+        ),
+        appliance_runtime=FirewallaApplianceRuntimeInput(
+            disk_usages=tuple(
+                FirewallaDiskUsageInput(
+                    mount=mount, capacity_ratio=0.29, used_bytes=None, size_bytes=None
+                )
+                for mount in mounts
+            ),
+        ),
+        policy_rules=(),
+        exception_rule_count=0,
+        hosts=(_box_host(),),
+    )
+
+
+async def test_system_status_picks_up_later_mounts_and_ports(
+    hass: HomeAssistant,
+) -> None:
+    """Test a later refresh publishes a new mount and a new Gold port."""
+    entry = _setup_entry(hass)
+    current: dict[str, object] = {
+        "payload": {
+            "policyRules": [],
+            "nicStates": {"eth0": {"carrier": "1", "speed": "1000"}},
+        },
+        "snapshot": _disk_snapshot("/"),
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            side_effect=lambda *args, **kwargs: current["payload"],
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            side_effect=lambda *args, **kwargs: current["snapshot"],
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        def _system_attributes() -> dict[str, object]:
+            state = _binary_sensor_state_for_unique_suffix(
+                hass, "_system_status_binary_sensor"
+            )
+            assert state is not None
+            return dict(state.attributes)
+
+        assert _system_attributes()[ATTR_SYSTEM_DISK_USAGE_PERCENT_BY_MOUNT] == {
+            "/": 29
+        }
+        assert set(_system_attributes()[ATTR_SYSTEM_PORTS]) == {"eth0"}
+
+        current["payload"] = {
+            "policyRules": [],
+            "nicStates": {
+                "eth0": {"carrier": "1", "speed": "1000"},
+                "eth1": {"carrier": "1", "speed": "2500"},
+            },
+        }
+        current["snapshot"] = _disk_snapshot("/", "/data")
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        assert _system_attributes()[ATTR_SYSTEM_DISK_USAGE_PERCENT_BY_MOUNT] == {
+            "/": 29,
+            "/data": 29,
+        }
+        assert set(_system_attributes()[ATTR_SYSTEM_PORTS]) == {"eth0", "eth1"}
+
+
+async def test_ap_and_switch_pick_up_later_ports(
+    hass: HomeAssistant,
+) -> None:
+    """Test a later refresh publishes a new AP eth and a new switch port."""
+    entry = _setup_entry(hass)
+
+    def _wireless_payload(
+        extra_eth: bool, extra_switch_port: bool
+    ) -> dict[str, object]:
+        eths: dict[str, object] = {
+            "eth0": {"connected": True, "linkState": "up", "linkSpeed": 1000}
+        }
+        if extra_eth:
+            eths["eth1"] = {
+                "connected": True,
+                "linkState": "up",
+                "linkSpeed": 2500,
+            }
+        port_settings: dict[str, object] = {
+            "1": {"pvid": 10, "untagged": [10], "tagged": []}
+        }
+        if extra_switch_port:
+            port_settings["2"] = {"pvid": 1, "untagged": [], "tagged": []}
+        return {
+            "policyRules": [],
+            "networkConfig": {
+                "apc": {
+                    "assets": {
+                        "asset-ap-1": {
+                            "model": "fwap-D",
+                            "sysConfig": {"name": "Main Floor"},
+                        },
+                        "asset-sw-1": {
+                            "model": "FWSW-B",
+                            "sysConfig": {"name": "Core Switch"},
+                            "switchSysConfig": {"portSettings": port_settings},
+                        },
+                    }
+                }
+            },
+            "assets": {
+                "asset-ap-1": {
+                    "mac": "02:00:00:00:01:01",
+                    "healthy": "Healthy",
+                    "eths": eths,
+                }
+            },
+        }
+
+    current: dict[str, object] = {"payload": _wireless_payload(False, False)}
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            side_effect=lambda *args, **kwargs: current["payload"],
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        def _ap_attributes() -> dict[str, object]:
+            state = _binary_sensor_state_for_unique_suffix(
+                hass, "_ap_asset-ap-1_system_status_binary_sensor"
+            )
+            assert state is not None
+            return dict(state.attributes)
+
+        def _switch_attributes() -> dict[str, object]:
+            state = _binary_sensor_state_for_unique_suffix(
+                hass, "_ap_asset-sw-1_system_status_binary_sensor"
+            )
+            assert state is not None
+            return dict(state.attributes)
+
+        assert set(_ap_attributes()[ATTR_AP_PORTS]) == {"eth0"}
+        assert set(_switch_attributes()[ATTR_SWITCH_PORTS]) == {"1"}
+
+        current["payload"] = _wireless_payload(True, True)
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        assert set(_ap_attributes()[ATTR_AP_PORTS]) == {"eth0", "eth1"}
+        assert set(_switch_attributes()[ATTR_SWITCH_PORTS]) == {"1", "2"}
+
+
+async def test_switch_port_without_network_uuid_resolves_no_network(
+    hass: HomeAssistant,
+) -> None:
+    """Test a switch port with an unknown LAN UUID publishes a null network."""
+    entry = _setup_entry(hass)
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "asset-sw-1": {
+                        "model": "FWSW-B",
+                        "sysConfig": {"name": "Core Switch"},
+                        "switchSysConfig": {
+                            "portSettings": {
+                                "1": {
+                                    "pvid": 10,
+                                    "untagged": [10],
+                                    "tagged": [],
+                                    "app": {"lanUid": "missing-lan-uuid"},
+                                }
+                            }
+                        },
+                    }
+                }
+            }
+        },
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _binary_sensor_state_for_unique_suffix(
+        hass, "_ap_asset-sw-1_system_status_binary_sensor"
+    )
+    assert state is not None
+    assert state.attributes[ATTR_SWITCH_PORTS] == {
+        "1": {
+            "link": None,
+            "speed_mbps": None,
+            "pvid": 10,
+            "untagged": [10],
+            "tagged": [],
+            "network": None,
+        }
+    }
+
+
+async def test_system_status_zero_fan_speed_is_data(
+    hass: HomeAssistant,
+) -> None:
+    """Test a zero fan reading publishes 0 RPM, not absence."""
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value={"policyRules": [], "fanSpeed": 0}),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _binary_sensor_state_for_unique_suffix(hass, "_system_status_binary_sensor")
+    assert state is not None
+    assert state.attributes[ATTR_SYSTEM_FAN_SPEED_RPM] == 0
