@@ -40,9 +40,14 @@ def async_get_entry_device(
     unfiltered :meth:`async_get_device` that older Core requires, so neither name
     covers the supported range. Feature detection picks whichever is there.
     """
+    found: dr.DeviceEntry | None
     if hasattr(registry, "async_get_device_by_identifier"):
-        return registry.async_get_device_by_identifier(identifier, config_entry_id)
-    return registry.async_get_device(identifiers={identifier})
+        found = registry.async_get_device_by_identifier(identifier, config_entry_id)
+        return found
+    found = registry.async_get_device(identifiers={identifier})
+    if found is not None and device_belongs_to_entry(found, config_entry_id):
+        return found
+    return None
 
 
 def async_get_entry_device_by_connection(
@@ -59,9 +64,11 @@ def async_get_entry_device_by_connection(
     found: dr.DeviceEntry | None
     if hasattr(registry, "async_get_device_by_connection"):
         found = registry.async_get_device_by_connection(connection, config_entry_id)
-    else:
-        found = registry.async_get_device(connections={connection})
-    return found
+        return found
+    found = registry.async_get_device(connections={connection})
+    if found is not None and device_belongs_to_entry(found, config_entry_id):
+        return found
+    return None
 
 
 def find_other_device_with_connection(

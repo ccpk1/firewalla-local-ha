@@ -3301,10 +3301,12 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
 
         missing_connections = candidate_connections - router_device.connections
         if not missing_connections:
+            self._prune_logged_skipped_macs("primary", set())
             return
 
         device_registry = dr.async_get(self.coordinator.hass)
         connections_to_add: set[tuple[str, str]] = set()
+        active_primary_keys: set[tuple[str, str]] = set()
         for connection in sorted(missing_connections):
             existing = find_other_device_with_connection(
                 device_registry,
@@ -3315,16 +3317,17 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             if existing is not None:
                 mac = connection[1]
                 key = ("primary", mac)
+                active_primary_keys.add(key)
                 if key not in self._logged_skipped_macs:
                     self._logged_skipped_macs.add(key)
                     LOGGER.debug(
-                        "Skipping MAC connection %s for primary Firewalla device; "
-                        "already owned by device %s",
-                        mac,
-                        existing.id,
+                        "Skipping MAC connection for primary Firewalla device; "
+                        "already owned by another device"
                     )
                 continue
             connections_to_add.add(connection)
+
+        self._prune_logged_skipped_macs("primary", active_primary_keys)
 
         if not connections_to_add:
             return
@@ -3416,6 +3419,16 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             return ap.name
         return f"AP {dr.format_mac(ap.asset_id)}"
 
+    def _prune_logged_skipped_macs(
+        self, scope: str, active_keys: set[tuple[str, str]]
+    ) -> None:
+        """Drop resolved collision keys for ``scope`` without touching others."""
+        self._logged_skipped_macs = {
+            key
+            for key in self._logged_skipped_macs
+            if key[0] != scope or key in active_keys
+        }
+
     def async_reconcile_ap_devices(
         self,
         access_points: tuple[FirewallaAccessPoint, ...],
@@ -3437,6 +3450,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         }
 
         wireless_manager = self.coordinator.wireless_manager
+        active_asset_keys: set[tuple[str, str]] = set()
 
         for ap in access_points:
             device_name = self._build_ap_device_name(ap)
@@ -3486,19 +3500,20 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                     )
                     if existing is not None:
                         key = ("asset", asset_mac)
+                        active_asset_keys.add(key)
                         if key not in self._logged_skipped_macs:
                             self._logged_skipped_macs.add(key)
                             LOGGER.debug(
-                                "Skipping MAC connection for Firewalla asset %s; "
-                                "already owned by device %s",
-                                ap.asset_id,
-                                existing.id,
+                                "Skipping MAC connection for Firewalla asset; "
+                                "already owned by another device"
                             )
                     else:
                         device_registry.async_update_device(
                             device.id,
                             new_connections={*device.connections, connection},
                         )
+
+        self._prune_logged_skipped_macs("asset", active_asset_keys)
 
         if not prune:
             return

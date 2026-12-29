@@ -2296,6 +2296,26 @@ def test_device_registry_helpers_across_models(hass: HomeAssistant) -> None:
         is None
     )
 
+    foreign_lookup_entry = MockConfigEntry(domain="upnp", unique_id="foreign-lookup")
+    foreign_lookup_entry.add_to_hass(hass)
+    foreign_connection = (dr.CONNECTION_NETWORK_MAC, "02:00:00:00:aa:99")
+    foreign_identifier = ("upnp", "foreign-only-device")
+    device_registry.async_get_or_create(
+        config_entry_id=foreign_lookup_entry.entry_id,
+        identifiers={foreign_identifier},
+        connections={foreign_connection},
+    )
+    assert (
+        async_get_entry_device(device_registry, foreign_identifier, entry.entry_id)
+        is None
+    )
+    assert (
+        async_get_entry_device_by_connection(
+            device_registry, foreign_connection, entry.entry_id
+        )
+        is None
+    )
+
     assert (
         find_other_device_with_connection(
             device_registry, connection, other.id, config_entry_id=entry.entry_id
@@ -2474,11 +2494,11 @@ async def test_ap_device_mac_collision_skipped_and_logged_once(
     single_entry_model = hasattr(dr.DeviceEntry, "config_entry_id")
     entry = _device_setup_entry(hass, _mock_snapshot())
     device_registry = dr.async_get(hass)
-    device_registry.async_get_or_create(
+    clashing_ap = device_registry.async_get_or_create(
         config_entry_id=entry.entry_id,
-        identifiers={(DOMAIN, "license-123_ap_02:00:00:00:10:01")},
+        identifiers={(DOMAIN, "license-123_other_02:00:00:00:10:01")},
         connections={(dr.CONNECTION_NETWORK_MAC, "02:00:00:00:10:01")},
-        name="Same Entry AP",
+        name="Same Entry Other Device",
     )
     payload: dict[str, object] = {
         "policyRules": [],
@@ -2498,9 +2518,8 @@ async def test_ap_device_mac_collision_skipped_and_logged_once(
         },
     }
     caplog.set_level(logging.DEBUG, logger="custom_components.firewalla_local.const")
-    await _async_setup_device_entry(
-        hass, entry, AsyncMock(return_value=payload), _mock_snapshot()
-    )
+    refresh_mock = AsyncMock(return_value=payload)
+    await _async_setup_device_entry(hass, entry, refresh_mock, _mock_snapshot())
 
     manager = entry.runtime_data.integration_manager
     ap_device = async_get_entry_device(
@@ -2515,22 +2534,80 @@ async def test_ap_device_mac_collision_skipped_and_logged_once(
         assert ap_device.connections == {
             (dr.CONNECTION_NETWORK_MAC, "02:00:00:00:01:01")
         }
-        assert (
-            caplog.text.count(
-                "Skipping MAC connection 02:00:00:00:10:01 for primary Firewalla device"
-            )
-            == 1
-        )
+        skip_records = [
+            record
+            for record in caplog.records
+            if "Skipping MAC connection" in record.message
+        ]
+        assert len(skip_records) == 1
+        assert "primary Firewalla device" in skip_records[0].message
+        assert "02:00:00:00:10:01" not in skip_records[0].message
+        assert "02:00:00:00:01:01" not in skip_records[0].message
+        assert clashing_ap.id not in skip_records[0].message
         caplog.clear()
-        with patch.object(
-            device_registry,
-            "async_update_device",
-            wraps=device_registry.async_update_device,
-        ) as update_spy:
+        with (
+            patch(
+                "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+                new=AsyncMock(return_value=payload),
+            ),
+            patch(
+                "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+                return_value=_mock_snapshot(),
+            ),
+            patch.object(
+                device_registry,
+                "async_update_device",
+                wraps=device_registry.async_update_device,
+            ) as update_spy,
+        ):
             await entry.runtime_data.coordinator.async_refresh()
             await hass.async_block_till_done()
             assert update_spy.call_count == 0
         assert "Skipping MAC connection" not in caplog.text
+
+        # If the collision resolves for a refresh and later recurs, it logs again.
+        resolved_payload: dict[str, object] = {
+            "policyRules": [],
+            "nicStates": {
+                "eth1": {"carrier": "1", "address": "02:00:00:00:10:02"},
+            },
+            "networkConfig": payload["networkConfig"],
+        }
+        with (
+            patch(
+                "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+                new=AsyncMock(return_value=resolved_payload),
+            ),
+            patch(
+                "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+                return_value=_mock_snapshot(),
+            ),
+        ):
+            await entry.runtime_data.coordinator.async_refresh()
+            await hass.async_block_till_done()
+        assert "Skipping MAC connection" not in caplog.text
+
+        with (
+            patch(
+                "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+                new=AsyncMock(return_value=payload),
+            ),
+            patch(
+                "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+                return_value=_mock_snapshot(),
+            ),
+        ):
+            await entry.runtime_data.coordinator.async_refresh()
+            await hass.async_block_till_done()
+        recur_records = [
+            record
+            for record in caplog.records
+            if "Skipping MAC connection" in record.message
+        ]
+        assert len(recur_records) == 1
+        assert "primary Firewalla device" in recur_records[0].message
+        assert "02:00:00:00:10:01" not in recur_records[0].message
+        assert clashing_ap.id not in recur_records[0].message
     else:
         # The primary port reconcile is a no-op on the shared model, but
         # the AP's own asset MAC still joins through its guarded path.
@@ -2869,7 +2946,7 @@ async def test_coordinator_reconcile_failure_warns_once_then_recovers(
     assert streak[0].levelno == logging.WARNING
     assert streak[0].exc_info is not None
     assert streak[1].levelno == logging.DEBUG
-    assert streak[1].exc_info is not None
+    assert streak[1].exc_info is None
     for record in streak:
         assert "02:00" not in record.message
         assert "192.168" not in record.message

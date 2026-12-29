@@ -321,7 +321,6 @@ class FirewallaDataUpdateCoordinator(DataUpdateCoordinator[FirewallaRuntimeSnaps
                 LOGGER.debug(
                     "Error reconciling Firewalla devices during refresh "
                     "(repeated failure); entity updates continue",
-                    exc_info=True,
                 )
                 return
             self._reconcile_error_logged = True
