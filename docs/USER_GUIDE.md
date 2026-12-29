@@ -624,7 +624,7 @@ The system-status entity exposes stable attributes such as:
 
 {# Read Switch Status port 1 VLANs and PoE budget (raw unitless number) #}
 {% set sw_ports = state_attr('binary_sensor.switch_entity_id', 'ports') or {} %}
-{{ sw_ports.get('1', {}).get('speed_mbps') }} Mbps, PoE: {{ state_attr('binary_sensor.switch_entity_id', 'poe_budget_util') }}
+PVID {{ sw_ports.get('1', {}).get('pvid') }}, tagged {{ sw_ports.get('1', {}).get('tagged') }}, PoE: {{ state_attr('binary_sensor.switch_entity_id', 'poe_budget_util') }}
 
 {# Read Alarm Active security summaries #}
 {{ (state_attr('binary_sensor.firewalla_alarm_active', 'weak_passwords') or {}).get('count', 0) }} weak-password hosts
