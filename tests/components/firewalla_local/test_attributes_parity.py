@@ -1756,11 +1756,6 @@ async def test_combined_recorder_and_d9_budget_across_all_anchors(
                 attrs = _parity_state_attributes(hass, item.entity_id)
                 raw_bytes = measure_bytes(attrs)
                 ha_bytes = measure_bytes(_ha_envelope(item.entity_id, attrs))
-                truncated = bool(attrs.get(ATTR_DETAILS_TRUNCATED))
-                print(
-                    f"D9_ANCHOR {label} {item.entity_id} "
-                    f"raw={raw_bytes} ha={ha_bytes} truncated={truncated}"
-                )
                 assert raw_bytes <= ATTRIBUTE_BUDGET_BYTES, (
                     label,
                     item.entity_id,
