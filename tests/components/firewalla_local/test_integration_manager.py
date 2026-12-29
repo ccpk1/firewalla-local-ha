@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from types import MethodType, SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -2621,12 +2621,11 @@ def test_blocked_destinations_empty_window_counts_zero() -> None:
 def test_blocked_destinations_none_without_valid_window() -> None:
     """Test missing or malformed block branches read as unknown."""
     assert _security_manager({}).get_blocked_destinations_summary() is None
-    assert (
-        _security_manager(
-            {"recentBlockStatsAggr": []}
-        ).get_blocked_destinations_summary()
-        is None
-    )
+    empty = _security_manager(
+        {"recentBlockStatsAggr": []}
+    ).get_blocked_destinations_summary()
+    assert empty is not None
+    assert empty.count == 0
     assert (
         _security_manager(
             {"recentBlockStatsAggr": [{"ts": 100, "blockStats": {}}]}
@@ -2786,3 +2785,217 @@ def test_select_new_hosts_orders_and_caps_labels() -> None:
     assert capped is not None
     assert capped[0] == 25
     assert len(capped[1]) == 20
+
+
+def test_out_of_range_epochs_read_as_absent() -> None:
+    """Epochs outside datetime range select nothing and store nothing."""
+    huge = 10**18
+    manager = _security_manager(
+        {
+            "recentBlockStatsAggr": [
+                {
+                    "ts": huge,
+                    "blockStats": [{"key": "ads", "destCnt": 5, "deviceCnt": 1}],
+                }
+            ],
+            "dailyInboundBlockStats": [
+                {
+                    "ts": huge,
+                    "countryCnt": 1,
+                    "records": [{"country": "US", "cnt": 3}],
+                }
+            ],
+            "weakPasswordScanResult": {
+                "lastCompletedScanTs": huge,
+                "tasks": {
+                    "task-1": {
+                        "state": "complete",
+                        "ets": 100,
+                        "results": [
+                            {
+                                "host": "AA:BB:CC:DD:EE:01",
+                                "result": [{"user": "root"}],
+                            }
+                        ],
+                    }
+                },
+            },
+        }
+    )
+    assert manager.get_blocked_destinations_summary() is None
+    assert manager.get_blocked_inbound_summary() is None
+    assert manager.get_last_weak_password_scan_at() is None
+
+    mixed = _security_manager(
+        {
+            "recentBlockStatsAggr": [
+                {
+                    "ts": huge,
+                    "blockStats": [{"key": "ads", "destCnt": 5, "deviceCnt": 1}],
+                },
+                {
+                    "ts": 1700000000,
+                    "blockStats": [{"key": "ads", "destCnt": 7, "deviceCnt": 2}],
+                },
+            ],
+        }
+    )
+    summary = mixed.get_blocked_destinations_summary()
+    assert summary is not None
+    assert summary.count == 7
+
+
+def test_block_counts_distinguish_empty_zero_and_unknown() -> None:
+    """Genuine zeros read as zero; invalid-only windows read as unknown."""
+    empty = _security_manager(
+        {"recentBlockStatsAggr": [], "dailyInboundBlockStats": []}
+    )
+    destinations = empty.get_blocked_destinations_summary()
+    assert destinations is not None
+    assert destinations.count == 0
+    inbound = empty.get_blocked_inbound_summary()
+    assert inbound is not None
+    assert inbound.count == 0
+
+    explicit_zero = _security_manager(
+        {
+            "recentBlockStatsAggr": [
+                {
+                    "ts": 1700000000,
+                    "blockStats": [{"key": "ads", "destCnt": 0, "deviceCnt": 0}],
+                }
+            ],
+            "dailyInboundBlockStats": [
+                {
+                    "ts": 1700000000,
+                    "countryCnt": 1,
+                    "records": [{"country": "US", "cnt": 0}],
+                }
+            ],
+        }
+    )
+    destinations = explicit_zero.get_blocked_destinations_summary()
+    assert destinations is not None
+    assert destinations.count == 0
+    inbound = explicit_zero.get_blocked_inbound_summary()
+    assert inbound is not None
+    assert inbound.count == 0
+
+    invalid_only = _security_manager(
+        {
+            "recentBlockStatsAggr": [
+                {
+                    "ts": 1700000000,
+                    "blockStats": [{"key": "ads"}],
+                },
+                {
+                    "ts": 1700000100,
+                    "blockStats": [{"key": "ads", "deviceCnt": 3}],
+                },
+            ],
+            "dailyInboundBlockStats": [
+                {
+                    "ts": 1700000000,
+                    "countryCnt": 1,
+                    "records": [{"country": "US"}],
+                },
+            ],
+        }
+    )
+    destinations = invalid_only.get_blocked_destinations_summary()
+    assert destinations is not None
+    assert destinations.count is None
+    inbound = invalid_only.get_blocked_inbound_summary()
+    assert inbound is not None
+    assert inbound.count is None
+
+
+def test_wan_plans_reject_fractional_totals_and_days() -> None:
+    """Fractional plan totals drop the plan; fractional days clear reset_day."""
+    wan_uuid = "5fcf7c2e-6b3a-4a03-9f2d-cd6d0cd38433"
+    manager = _build_manager(_talker_snapshot())
+    manager.coordinator.last_init_payload = {
+        "dataUsagePlan": {
+            "wanConfs": {
+                wan_uuid: {"enable": True, "total": 100.9, "date": 1},
+            }
+        },
+    }
+    assert manager.get_wan_data_plans() == ()
+
+    manager.coordinator.last_init_payload = {
+        "dataUsagePlan": {
+            "wanConfs": {
+                wan_uuid: {"enable": True, "total": 100, "date": 31.5},
+            }
+        },
+    }
+    plans = manager.get_wan_data_plans()
+    assert len(plans) == 1
+    assert plans[0].reset_day is None
+
+    manager.coordinator.last_init_payload = {
+        "dataUsagePlan": {
+            "wanConfs": {
+                wan_uuid: {"enable": True, "total": 100, "date": 31},
+            }
+        },
+    }
+    plans = manager.get_wan_data_plans()
+    assert len(plans) == 1
+    assert plans[0].reset_day == 31
+
+
+def test_wan_derived_index_builds_once_per_payload() -> None:
+    """Repeated WAN reads share one inventory lookup until payload identity changes."""
+    manager = _build_manager(_talker_snapshot())
+    manager.coordinator.last_init_payload = {
+        "dataUsagePlan": {
+            "wanConfs": {
+                "wan-1": {"enable": True, "total": 100, "date": 1},
+            }
+        },
+    }
+    with patch.object(
+        manager, "_collect_networks", wraps=manager._collect_networks
+    ) as collect_spy:
+        manager.get_current_wan_usage_summaries()
+        manager.get_wan_data_plans()
+        manager.get_current_wan_usage_summaries()
+        manager.get_wan_data_plans()
+        assert collect_spy.call_count == 1
+
+        manager.coordinator.last_init_payload = dict(
+            manager.coordinator.last_init_payload
+        )
+        manager.get_wan_data_plans()
+        assert collect_spy.call_count == 2
+
+
+def test_security_summaries_share_one_build_per_payload() -> None:
+    """Repeated security reads share one builder pass per payload identity."""
+    manager = _security_manager(
+        {
+            "recentBlockStatsAggr": [
+                {"ts": 1700000000, "stats": [{"dest": "x.example", "destCnt": 5}]}
+            ],
+        }
+    )
+    with patch.object(
+        manager,
+        "_build_weak_password_summary",
+        wraps=manager._build_weak_password_summary,
+    ) as weak_spy:
+        for _ in range(2):
+            manager.get_weak_password_summary()
+            manager.get_last_weak_password_scan_at()
+            manager.get_blocked_destinations_summary()
+            manager.get_blocked_inbound_summary()
+            manager.get_upnp_summary()
+        assert weak_spy.call_count == 1
+
+        manager.coordinator.last_init_payload = dict(
+            manager.coordinator.last_init_payload
+        )
+        manager.get_weak_password_summary()
+        assert weak_spy.call_count == 2

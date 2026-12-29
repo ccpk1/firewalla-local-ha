@@ -884,6 +884,9 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
             return None
         bounded: dict[str, bool] = {}
         for engine, enabled in safe_search.items():
+            if len(engine.encode("utf-8")) > DISPLAY_TEXT_BOUND_BYTES:
+                tracker.skip()
+                continue
             bounded_engine = tracker.bind(engine)
             if bounded_engine is None or bounded_engine in bounded:
                 tracker.skip()
@@ -1868,6 +1871,11 @@ class FirewallaAlarmActiveBinarySensor(FirewallaEntity, BinarySensorEntity):
             tracker.skip()
         by_category: dict[str, dict[str, int | None]] = {}
         for category, detail in ordered[:20]:
+            if len(category.encode("utf-8")) > DISPLAY_TEXT_BOUND_BYTES:
+                # Identity keys are never truncated into a colliding prefix:
+                # a skipped key keeps the totals and the shorter keys intact.
+                tracker.skip()
+                continue
             bounded_category = tracker.bind(category)
             if bounded_category is None or bounded_category in by_category:
                 tracker.skip()

@@ -10,6 +10,7 @@ from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity_component import async_update_entity
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.firewalla_local.const import (
@@ -4559,3 +4560,171 @@ async def test_switch_status_merges_configured_and_live_ports(
     # Live-only labels sort after digit keys and omit VLAN fields.
     assert ports["sfp+"] == {"link": "up", "speed_mbps": 10000}
     assert list(ports) == ["1", "2", "sfp+"]
+
+
+async def test_overlong_category_and_engine_keys_skip_cleanly(
+    hass: HomeAssistant,
+) -> None:
+    """Overlong identity keys skip with a marker instead of colliding."""
+    prefix = "c" * 128
+    entry = _setup_entry(hass)
+    payload = _security_payload()
+    payload["recentBlockStatsAggr"] = [
+        {
+            "ts": 1774285600,
+            "blockStats": [
+                {"key": prefix, "destCnt": 8, "deviceCnt": 1},
+                {"key": prefix + "x", "destCnt": 3, "deviceCnt": 1},
+            ],
+        }
+    ]
+    payload["safeSearchConfig"] = {"y" * 129: True, "google": False}
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_inventory(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    alarm_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_alarm_active_binary_sensor"
+    )
+    destinations = alarm_state.attributes[ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY]
+    assert destinations["count"] == 11
+    assert destinations["by_category"] == {prefix: {"destinations": 8, "host_count": 1}}
+    assert alarm_state.attributes[ATTR_DETAILS_TRUNCATED] is True
+
+    system_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_system_status_binary_sensor"
+    )
+    assert system_state.attributes[ATTR_SYSTEM_SAFE_SEARCH] == {"google": False}
+    assert system_state.attributes[ATTR_DETAILS_TRUNCATED] is True
+
+
+async def test_out_of_range_epochs_read_as_absent(hass: HomeAssistant) -> None:
+    """Epochs outside datetime range surface as nulls, never ValueError."""
+    huge = 10**18
+    entry = _setup_entry(hass)
+    payload = _security_payload()
+    payload["recentBlockStatsAggr"] = [
+        {"ts": huge, "stats": [{"dest": "x.example", "destCnt": 5}]}
+    ]
+    payload["dailyInboundBlockStats"] = [
+        {"ts": huge, "topCountry": [{"country": "US", "cnt": 3}]}
+    ]
+    payload["weakPasswordScanResult"]["lastCompletedScanTs"] = huge
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_inventory(_box_host(), active_alarms=1),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    alarm_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_alarm_active_binary_sensor"
+    )
+    assert alarm_state.attributes[ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY] is None
+    assert alarm_state.attributes[ATTR_ALARM_BLOCKED_INBOUND_TODAY] is None
+    assert alarm_state.attributes[ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT] is None
+    assert (
+        alarm_state.attributes[ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT_TIMESTAMP] is None
+    )
+
+
+async def test_repeated_reads_share_derived_indexes(hass: HomeAssistant) -> None:
+    """Entity refreshes reuse warm derived indexes instead of rebuilding them."""
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_security_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_inventory(
+                _inventory_host("AA:BB:CC:DD:EE:01", "new-laptop", first_found=4990.0),
+                active_alarms=1,
+            ),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    manager = entry.runtime_data.integration_manager
+    system_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_system_status_binary_sensor"
+    )
+    alarm_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_alarm_active_binary_sensor"
+    )
+    with (
+        patch.object(
+            manager, "_collect_networks", wraps=manager._collect_networks
+        ) as collect_spy,
+        patch.object(
+            manager,
+            "_build_weak_password_summary",
+            wraps=manager._build_weak_password_summary,
+        ) as weak_spy,
+    ):
+        await async_update_entity(hass, system_state.entity_id)
+        await async_update_entity(hass, alarm_state.entity_id)
+    assert collect_spy.call_count == 0
+    assert weak_spy.call_count == 0
+
+
+async def test_invalid_only_block_windows_publish_unknown_counts(
+    hass: HomeAssistant,
+) -> None:
+    """Windows without a valid counter publish null counts, not zero."""
+    entry = _setup_entry(hass)
+    payload = _security_payload()
+    payload["recentBlockStatsAggr"] = [
+        {
+            "ts": 1774285600,
+            "blockStats": [{"key": "ads", "deviceCnt": 3}],
+        }
+    ]
+    payload["dailyInboundBlockStats"] = [
+        {
+            "ts": 1774285600,
+            "countryCnt": 1,
+            "records": [{"country": "US"}],
+        }
+    ]
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_inventory(_box_host(), active_alarms=1),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    alarm_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_alarm_active_binary_sensor"
+    )
+    destinations = alarm_state.attributes[ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY]
+    assert destinations["count"] is None
+    inbound = alarm_state.attributes[ATTR_ALARM_BLOCKED_INBOUND_TODAY]
+    assert inbound["count"] is None

@@ -1343,3 +1343,33 @@ async def test_switch_status_live_oversized_sheds_with_marker(
     assert attributes["cpu_usage_percent"] == 19.0
     assert measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
     assert measure_bytes(_ha_envelope(entity_id, attributes)) < HA_STATE_BUDGET_BYTES
+
+
+async def test_alarm_active_out_of_range_epochs_read_as_absent(
+    hass: HomeAssistant,
+) -> None:
+    """Epochs outside datetime range surface as nulls, never ValueError."""
+    huge = 10**18
+    payload = _parity_payload(with_security=True)
+    payload["recentBlockStatsAggr"] = [
+        {"ts": huge, "blockStats": [{"key": "ads", "destCnt": 9, "deviceCnt": 1}]}
+    ]
+    payload["dailyInboundBlockStats"] = [
+        {
+            "ts": huge,
+            "countryCnt": 1,
+            "records": [{"country": "US", "cnt": 9}],
+        }
+    ]
+    scan_result = payload["weakPasswordScanResult"]
+    assert isinstance(scan_result, dict)
+    scan_result["lastCompletedScanTs"] = huge
+    await _setup_parity_entry(hass, payload)
+
+    entity_id = "binary_sensor.firewalla_alarm_active"
+    attributes = _parity_state_attributes(hass, entity_id)
+
+    assert attributes[ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY] is None
+    assert attributes[ATTR_ALARM_BLOCKED_INBOUND_TODAY] is None
+    assert measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
+    assert measure_bytes(_ha_envelope(entity_id, attributes)) < HA_STATE_BUDGET_BYTES

@@ -147,6 +147,16 @@ _RAW_RECENT_BLOCK_STATS_KEY: Final = "recentBlockStatsAggr"
 _RAW_DAILY_INBOUND_BLOCK_STATS_KEY: Final = "dailyInboundBlockStats"
 _RAW_SCAN_KEY: Final = "scan"
 _RAW_UPNP_KEY: Final = "upnp"
+
+#: Refresh-scoped security summaries: weak passwords, last scan instant,
+#: blocked destinations, blocked inbound and UPnP, in getter order.
+_SecuritySummaries = tuple[
+    FirewallaWeakPasswordSummary | None,
+    float | None,
+    FirewallaBlockedDestinationsSummary | None,
+    FirewallaBlockedInboundSummary | None,
+    FirewallaUpnpSummary | None,
+]
 _RAW_WAN_INTERFACE_NAME_KEY: Final = "wan_intf_name"
 _RAW_WAN_INTERFACE_UUID_KEY: Final = "wan_intf_uuid"
 _WEEK_START_MONDAY: Final = 0
@@ -264,6 +274,18 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         self._booted_at: datetime | None = None
         self._pre_refresh_booted_at: datetime | None = None
         self._refresh_uptime_seconds: int | None = None
+        # Refresh-scoped derived indexes (D1). Both caches key on object
+        # identity — the coordinator assigns a fresh init payload per
+        # refresh and the host tuple is replaced on every refresh and
+        # optimistic update — so direct unit tests that assign a new
+        # payload still see fresh values while repeated entity reads
+        # perform zero extra lookups. Strong references are held so an
+        # unrelated object can never reuse an identity out from under us.
+        self._available_wans: tuple[FirewallaWanInterface, ...] | None = None
+        self._available_wans_payload: object = None
+        self._security_cache: _SecuritySummaries | None = None
+        self._security_cache_payload: object = None
+        self._security_cache_hosts: tuple[FirewallaHostRuntime, ...] | None = None
 
     def handle_refresh(self, snapshot: FirewallaRuntimeSnapshot) -> None:
         """Shape manager-owned appliance views from one refresh snapshot."""
@@ -307,8 +329,15 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         return self._latest_speed_test
 
     def get_available_wans(self) -> tuple[FirewallaWanInterface, ...]:
-        """Return the available WAN interfaces discovered in the runtime payload."""
-        return tuple(
+        """Return the available WAN interfaces discovered in the runtime payload.
+
+        The inventory parses once per init payload: repeated reads within
+        one refresh return the cached index without rebuilding it.
+        """
+        payload = self.coordinator.last_init_payload or {}
+        if self._available_wans is not None and self._available_wans_payload is payload:
+            return self._available_wans
+        wans = tuple(
             sorted(
                 (
                     FirewallaWanInterface(
@@ -322,6 +351,9 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 key=lambda wan: (wan.name.casefold(), wan.uuid),
             )
         )
+        self._available_wans_payload = payload
+        self._available_wans = wans
+        return wans
 
     def get_networks(self) -> tuple[FirewallaNetwork, ...]:
         """Return the unified network identities discovered in the runtime payload."""
@@ -595,10 +627,14 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 continue
             if normalized_bool(raw_conf.get(_RAW_WAN_PLAN_ENABLE_KEY)) is not True:
                 continue
-            total_bytes = self._optional_int(raw_conf.get(_RAW_WAN_PLAN_TOTAL_KEY))
+            # Integral only: a fractional total would truncate into a wrong
+            # cap, so the plan is dropped instead of rounded.
+            total_bytes = normalized_integral_int(raw_conf.get(_RAW_WAN_PLAN_TOTAL_KEY))
             if total_bytes is None or total_bytes <= 0:
                 continue
-            reset_day = self._optional_int(raw_conf.get(_RAW_WAN_PLAN_RESET_DAY_KEY))
+            reset_day = normalized_integral_int(
+                raw_conf.get(_RAW_WAN_PLAN_RESET_DAY_KEY)
+            )
             if reset_day is not None and not 1 <= reset_day <= 31:
                 reset_day = None
             plans.append(
@@ -687,10 +723,70 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             return None
         return not no_auto_upgrade
 
-    def get_weak_password_summary(
+    def get_weak_password_summary(self) -> FirewallaWeakPasswordSummary | None:
+        """Return the newest complete weak-password scan summary."""
+        weak, _, _, _, _ = self._security_summaries()
+        return weak
+
+    def get_last_weak_password_scan_at(self) -> float | None:
+        """Return the last completed weak-password scan as epoch seconds."""
+        _, last_scan_at, _, _, _ = self._security_summaries()
+        return last_scan_at
+
+    def get_blocked_destinations_summary(
+        self,
+    ) -> FirewallaBlockedDestinationsSummary | None:
+        """Return the newest-window blocked-destination summary."""
+        _, _, destinations, _, _ = self._security_summaries()
+        return destinations
+
+    def get_blocked_inbound_summary(
+        self,
+    ) -> FirewallaBlockedInboundSummary | None:
+        """Return the newest-window blocked-inbound summary."""
+        _, _, _, inbound, _ = self._security_summaries()
+        return inbound
+
+    def get_upnp_summary(self) -> FirewallaUpnpSummary | None:
+        """Return the enabled UPnP mapping summary from ``scan.upnp``."""
+        _, _, _, _, upnp = self._security_summaries()
+        return upnp
+
+    def _security_summaries(self) -> _SecuritySummaries:
+        """Return the refresh-scoped security summaries, building them once.
+
+        All five summaries build together on the first read per refresh and
+        share one host-MAC/IP lookup: repeated entity reads within the
+        refresh return the cached tuple without rebuilding anything. The
+        cache keys on the init payload and host-tuple identities, so a new
+        payload or host inventory (including optimistic updates, which
+        replace the tuple) rebuilds on the next read.
+        """
+        payload = self.coordinator.last_init_payload or {}
+        host_manager = getattr(self.coordinator, "host_manager", None)
+        hosts = host_manager.get_hosts() if host_manager is not None else None
+        if (
+            self._security_cache is not None
+            and self._security_cache_payload is payload
+            and self._security_cache_hosts is hosts
+        ):
+            return self._security_cache
+        summaries: _SecuritySummaries = (
+            self._build_weak_password_summary(),
+            self._build_last_weak_password_scan_at(),
+            self._build_blocked_destinations_summary(),
+            self._build_blocked_inbound_summary(),
+            self._build_upnp_summary(),
+        )
+        self._security_cache_payload = payload
+        self._security_cache_hosts = hosts
+        self._security_cache = summaries
+        return summaries
+
+    def _build_weak_password_summary(
         self,
     ) -> FirewallaWeakPasswordSummary | None:
-        """Return the newest complete weak-password scan summary.
+        """Build the newest complete weak-password scan summary.
 
         Finding contents are never inspected: a result row with a nonempty
         ``result`` list counts as weak and only its host label is kept.
@@ -760,14 +856,34 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             weak_hosts=tuple(weak_hosts),
         )
 
-    def get_last_weak_password_scan_at(self) -> float | None:
-        """Return the last completed weak-password scan as epoch seconds."""
+    def _build_last_weak_password_scan_at(self) -> float | None:
+        """Build the last completed weak-password scan as epoch seconds."""
         raw_scan = (self.coordinator.last_init_payload or {}).get(
             _RAW_WEAK_PASSWORD_SCAN_KEY
         )
         if not isinstance(raw_scan, Mapping):
             return None
-        return normalized_epoch_seconds(raw_scan.get(_RAW_LAST_COMPLETED_SCAN_TS_KEY))
+        return self._representable_epoch_seconds(
+            raw_scan.get(_RAW_LAST_COMPLETED_SCAN_TS_KEY)
+        )
+
+    @staticmethod
+    def _representable_epoch_seconds(value: object) -> float | None:
+        """Return normalized epoch seconds only if they form a real instant.
+
+        Out-of-range values (``10**18`` and the like) parse numerically but
+        raise ``ValueError``/``OverflowError``/``OSError`` in
+        ``datetime.fromtimestamp`` during attribute construction, so they
+        read as absent instead of crashing the read.
+        """
+        epoch = normalized_epoch_seconds(value)
+        if epoch is None:
+            return None
+        try:
+            datetime.fromtimestamp(epoch, tz=UTC)
+        except (ValueError, OverflowError, OSError):
+            return None
+        return epoch
 
     @staticmethod
     def _select_newest_epoch_entry(
@@ -780,7 +896,9 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         for idx, raw_entry in enumerate(raw_entries):
             if not isinstance(raw_entry, Mapping):
                 continue
-            ts = normalized_epoch_seconds(raw_entry.get("ts"))
+            ts = FirewallaIntegrationManager._representable_epoch_seconds(
+                raw_entry.get("ts")
+            )
             if ts is None:
                 continue
             candidates.append((ts, idx, raw_entry))
@@ -791,13 +909,21 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         )
         return newest_ts, newest_entry
 
-    def get_blocked_destinations_summary(
+    def _build_blocked_destinations_summary(
         self,
     ) -> FirewallaBlockedDestinationsSummary | None:
-        """Return the newest-window blocked-destination summary."""
+        """Build the newest-window blocked-destination summary."""
         raw_entries = (self.coordinator.last_init_payload or {}).get(
             _RAW_RECENT_BLOCK_STATS_KEY
         )
+        if raw_entries == []:
+            # A genuinely empty window list is a measured zero, not unknown.
+            return FirewallaBlockedDestinationsSummary(
+                count=0,
+                host_count=0,
+                by_category={},
+                window_start=None,
+            )
         newest = self._select_newest_epoch_entry(raw_entries)
         if newest is None:
             return None
@@ -808,7 +934,10 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             return None
 
         # Integral counters only: a fractional input would be truncated into
-        # a wrong count, so it reads as absent instead.
+        # a wrong count, so it reads as absent instead. An empty window is a
+        # measured zero, but a nonempty window with no valid destination
+        # counter is unknown rather than zero.
+        saw_valid_destinations = False
         total_destinations = 0
         max_host_count: int | None = 0 if not raw_stats else None
         by_category: dict[str, FirewallaBlockedCategorySummary] = {}
@@ -818,6 +947,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             dest_cnt = normalized_integral_int(stat.get("destCnt"))
             valid_dest = dest_cnt if dest_cnt is not None and dest_cnt >= 0 else None
             if valid_dest is not None:
+                saw_valid_destinations = True
                 total_destinations += valid_dest
             dev_cnt = normalized_integral_int(stat.get("deviceCnt"))
             valid_hosts = dev_cnt if dev_cnt is not None and dev_cnt >= 0 else None
@@ -850,20 +980,31 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                     host_count=merged_hosts,
                 )
 
+        count = (
+            total_destinations if (not raw_stats or saw_valid_destinations) else None
+        )
         return FirewallaBlockedDestinationsSummary(
-            count=total_destinations,
+            count=count,
             host_count=max_host_count,
             by_category=by_category,
             window_start=newest_ts,
         )
 
-    def get_blocked_inbound_summary(
+    def _build_blocked_inbound_summary(
         self,
     ) -> FirewallaBlockedInboundSummary | None:
-        """Return the newest-window blocked-inbound summary."""
+        """Build the newest-window blocked-inbound summary."""
         raw_entries = (self.coordinator.last_init_payload or {}).get(
             _RAW_DAILY_INBOUND_BLOCK_STATS_KEY
         )
+        if raw_entries == []:
+            # A genuinely empty window list is a measured zero, not unknown.
+            return FirewallaBlockedInboundSummary(
+                count=0,
+                region_count=0,
+                top_regions=(),
+                window_start=None,
+            )
         newest = self._select_newest_epoch_entry(raw_entries)
         if newest is None:
             return None
@@ -873,6 +1014,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         if not isinstance(raw_records, list):
             return None
 
+        saw_valid_counts = False
         total_count = 0
         counts_by_region: dict[str, int] = {}
         for record in raw_records:
@@ -881,6 +1023,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             cnt = normalized_integral_int(record.get("cnt"))
             if cnt is None or cnt < 0:
                 continue
+            saw_valid_counts = True
             total_count += cnt
             region = normalized_string(record.get("country"))
             if region is not None:
@@ -900,14 +1043,14 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             )
         )
         return FirewallaBlockedInboundSummary(
-            count=total_count,
+            count=total_count if (not raw_records or saw_valid_counts) else None,
             region_count=region_count,
             top_regions=top_regions,
             window_start=newest_ts,
         )
 
-    def get_upnp_summary(self) -> FirewallaUpnpSummary | None:
-        """Return the enabled UPnP mapping summary from ``scan.upnp``."""
+    def _build_upnp_summary(self) -> FirewallaUpnpSummary | None:
+        """Build the enabled UPnP mapping summary from ``scan.upnp``."""
         raw_scan = (self.coordinator.last_init_payload or {}).get(_RAW_SCAN_KEY)
         if not isinstance(raw_scan, Mapping):
             return None
