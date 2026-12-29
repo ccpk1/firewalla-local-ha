@@ -35,7 +35,6 @@ from ..const import (
 )
 from ..helpers.device_registry import (
     async_get_entry_device,
-    async_get_entry_device_by_connection,
     async_remove_entry_device,
     device_belongs_to_entry,
     find_other_device_with_connection,
@@ -3308,14 +3307,8 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             serial_number=formatted_mac,
         )
 
-    def build_auto_tracker_device_info(
-        self, mac: str, host: FirewallaHostRuntime | None
-    ) -> DeviceInfo:
-        """Build device info for an automatic tracker without creating a picked device.
-
-        Preserves any pre-existing entry-owned device link on HA 2026.12+,
-        otherwise associates via MAC connection only.
-        """
+    def get_attached_auto_tracker_device(self, mac: str) -> dr.DeviceEntry | None:
+        """Return the entry-owned device an automatic tracker is already linked to."""
         hass = self.coordinator.hass
         entity_registry = er.async_get(hass)
         device_registry = dr.async_get(hass)
@@ -3326,36 +3319,31 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             PLATFORM_DEVICE_TRACKER, DOMAIN, unique_id
         )
         if (
-            entity_id is not None
-            and (entity_entry := entity_registry.async_get(entity_id)) is not None
-            and entity_entry.device_id is not None
+            entity_id is None
+            or (entity_entry := entity_registry.async_get(entity_id)) is None
+            or entity_entry.device_id is None
         ):
-            attached_device = device_registry.async_get(entity_entry.device_id)
-            if isinstance(attached_device, dr.DeviceEntry) and device_belongs_to_entry(
-                attached_device, self.entry.entry_id
-            ):
-                if attached_device.identifiers:
-                    return DeviceInfo(identifiers=attached_device.identifiers)
-                if attached_device.connections:
-                    return DeviceInfo(connections=attached_device.connections)
+            return None
+        attached_device = device_registry.async_get(entity_entry.device_id)
+        if isinstance(attached_device, dr.DeviceEntry) and device_belongs_to_entry(
+            attached_device, self.entry.entry_id
+        ):
+            return attached_device
+        return None
 
-        formatted_mac = dr.format_mac(mac)
-        if not formatted_mac:
-            return DeviceInfo()
-        connection = (dr.CONNECTION_NETWORK_MAC, formatted_mac)
-        existing = async_get_entry_device_by_connection(
-            device_registry, connection, self.entry.entry_id
-        )
-        if existing is not None:
-            if existing.identifiers:
-                return DeviceInfo(identifiers=existing.identifiers)
-            return DeviceInfo(connections={connection})
-        device_name = (
-            (host.dns_hostname if host is not None and host.dns_hostname else None)
-            or (host.host_name if host is not None and host.host_name else None)
-            or formatted_mac
-        )
-        return DeviceInfo(connections={connection}, name=device_name)
+    def build_auto_tracker_device_info(self, mac: str) -> DeviceInfo:
+        """Build device info for an automatic tracker.
+
+        Preserves any pre-existing entry-owned device link on HA 2026.12+,
+        otherwise returns an empty DeviceInfo so no new device is created.
+        """
+        attached_device = self.get_attached_auto_tracker_device(mac)
+        if attached_device is not None:
+            if attached_device.identifiers:
+                return DeviceInfo(identifiers=attached_device.identifiers)
+            if attached_device.connections:
+                return DeviceInfo(connections=attached_device.connections)
+        return DeviceInfo()
 
     def async_ensure_primary_device(self) -> dr.DeviceEntry:
         """Ensure the primary Firewalla device exists in the device registry."""

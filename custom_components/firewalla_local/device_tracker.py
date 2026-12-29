@@ -52,10 +52,7 @@ from .coordinator import (
     get_enabled_wired_client_trackers,
 )
 from .helpers.attribute_budget import bound_text
-from .helpers.device_registry import (
-    async_get_entry_device,
-    async_get_entry_device_by_connection,
-)
+from .helpers.device_registry import async_get_entry_device
 from .managers import FirewallaHostManager, FirewallaWirelessManager
 from .models import FirewallaHostRuntime
 from .utils.mac import normalize_mac_address
@@ -185,6 +182,7 @@ class FirewallaDeviceTracker(
         self._entry = entry
         self._mac = mac
         self._is_picked = self.host_manager.is_picked_device_tracker(mac)
+        self._uses_placeholder_name = False
         self._is_wired_auto = (
             not self._is_picked
             and get_enabled_wired_client_trackers(entry.options)
@@ -208,12 +206,16 @@ class FirewallaDeviceTracker(
             )
         else:
             self._attr_translation_key = TRANS_KEY_ENTITY_DEVICE_TRACKER_AUTO_PRESENCE
-            self._update_translation_placeholders()
-            device_info = (
-                entry.runtime_data.integration_manager.build_auto_tracker_device_info(
-                    mac, host
-                )
-            )
+            integration_manager = entry.runtime_data.integration_manager
+            attached_device = integration_manager.get_attached_auto_tracker_device(mac)
+            device_info = integration_manager.build_auto_tracker_device_info(mac)
+            if attached_device is not None and (
+                attached_device.name_by_user or attached_device.name
+            ):
+                self._attr_name = None
+            else:
+                self._uses_placeholder_name = True
+                self._update_translation_placeholders()
         # Core <=2026.10 types this as None and ignores it; Core 2026.12 reads it.
         self._attr_device_info = device_info  # type: ignore[assignment, unused-ignore]
 
@@ -263,13 +265,8 @@ class FirewallaDeviceTracker(
     def find_device_entry(self) -> dr.DeviceEntry | None:
         """Return the device entry for this tracker."""
         if not self._is_picked:
-            if self._attr_mac_address is None:
-                return None
-            return async_get_entry_device_by_connection(
-                dr.async_get(self.hass),
-                (dr.CONNECTION_NETWORK_MAC, self._attr_mac_address),
-                self._entry.entry_id,
-            )
+            integration_manager = self._entry.runtime_data.integration_manager
+            return integration_manager.get_attached_auto_tracker_device(self._mac)
         return async_get_entry_device(
             dr.async_get(self.hass),
             self._entry.runtime_data.integration_manager.build_tracked_client_device_identifier(
@@ -343,7 +340,8 @@ class FirewallaDeviceTracker(
     def _handle_coordinator_update(self) -> None:
         """Track whether an unpicked tracker is wired before updating state."""
         if not self._is_picked:
-            self._update_translation_placeholders()
+            if self._uses_placeholder_name:
+                self._update_translation_placeholders()
             if (
                 not get_enabled_wired_client_trackers(self._entry.options)
                 or self.wireless_manager.get_matched_sta_connection(self._mac)

@@ -13,6 +13,7 @@ from homeassistant.const import STATE_HOME, STATE_NOT_HOME, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_registry import (
     RegistryEntryDisabler,
     RegistryEntryHider,
@@ -1325,6 +1326,7 @@ async def test_auto_trackers_wifi_and_wired_lifecycle_restore_and_d17(
         FirewallaHostRuntime(
             mac="02:00:00:00:10:01",
             host_name="Auto Phone",
+            dns_hostname="Auto Phone",
             ip_address="192.168.200.51",
             group_name=None,
             network_name=None,
@@ -1585,6 +1587,258 @@ async def test_picked_tracker_promotion_and_mac_collision(
         )
     )
     assert "connections" not in device_info
+
+
+async def test_promoted_integration_hidden_tracker_unhides_and_claims_mac(
+    hass: HomeAssistant,
+) -> None:
+    """Promoting an integration-hidden auto tracker clears hidden_by and claims MAC."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={
+            CONF_DEVICE_TRACKERS: ["02:00:00:00:10:55"],
+        },
+    )
+    entry.add_to_hass(hass)
+    entity_registry = er.async_get(hass)
+    promoted_entry = entity_registry.async_get_or_create(
+        "device_tracker",
+        DOMAIN,
+        f"{entry.entry_id}_02:00:00:00:10:55_device_tracker",
+        config_entry=entry,
+        hidden_by=RegistryEntryHider.INTEGRATION,
+    )
+    snapshot = _snapshot_with_hosts(
+        FirewallaHostRuntime(
+            mac="02:00:00:00:10:55",
+            host_name="Promoted Client",
+            ip_address="192.168.200.55",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        )
+    )
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    reloaded = entity_registry.async_get(promoted_entry.entity_id)
+    assert reloaded is not None
+    assert reloaded.hidden_by is None
+    assert reloaded.disabled_by is None
+    tracked_dev = _tracked_client_device(hass, entry, "02:00:00:00:10:55")
+    assert tracked_dev is not None
+    device_info = (
+        entry.runtime_data.integration_manager.build_tracked_client_device_info(
+            "02:00:00:00:10:55", snapshot.hosts[0]
+        )
+    )
+    assert device_info["connections"] == {
+        (dr.CONNECTION_NETWORK_MAC, "02:00:00:00:10:55")
+    }
+
+
+async def test_auto_tracker_no_double_name_and_no_unattached_device_creation(
+    hass: HomeAssistant,
+) -> None:
+    """Auto trackers do not double names or link to unattached/AP devices."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={
+            CONF_WIFI_CLIENT_TRACKERS: True,
+        },
+    )
+    entry.add_to_hass(hass)
+    device_registry = dr.async_get(hass)
+    entity_registry = er.async_get(hass)
+
+    # Pre-linked auto tracker on a named MAC-only device.
+    linked_dev = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        connections={(dr.CONNECTION_NETWORK_MAC, "02:00:00:00:10:01")},
+        name="Auto Phone",
+    )
+    linked_ent = entity_registry.async_get_or_create(
+        "device_tracker",
+        DOMAIN,
+        f"{entry.entry_id}_02:00:00:00:10:01_device_tracker",
+        config_entry=entry,
+        device_id=linked_dev.id,
+    )
+
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Office AP"},
+                    }
+                }
+            }
+        },
+        "hosts": [
+            {
+                "mac": "02:00:00:00:10:01",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "ssid": "HomeWiFi",
+                    "band": "5g",
+                },
+            },
+            {
+                "mac": "02:00:00:00:10:02",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "ssid": "HomeWiFi",
+                    "band": "5g",
+                },
+            },
+            {
+                # Auto tracker whose MAC matches the AP device itself.
+                "mac": "02:00:00:00:01:01",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "ssid": "HomeWiFi",
+                    "band": "5g",
+                },
+            },
+        ],
+    }
+    snapshot = _snapshot_with_hosts(
+        FirewallaHostRuntime(
+            mac="02:00:00:00:10:01",
+            host_name="Auto Phone",
+            dns_hostname="Auto Phone",
+            ip_address="192.168.200.51",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="02:00:00:00:10:02",
+            host_name="Unattached Phone",
+            ip_address="192.168.200.52",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="02:00:00:00:01:01",
+            host_name="AP Client",
+            ip_address="192.168.200.53",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+    )
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    # Pre-linked auto tracker keeps single non-doubled friendly_name.
+    linked_state = hass.states.get(linked_ent.entity_id)
+    assert linked_state is not None
+    assert linked_state.name != "Auto Phone Auto Phone"
+    if hasattr(dr.DeviceEntry, "config_entry_id"):
+        assert linked_state.name == "Auto Phone"
+
+    # Unattached auto tracker has DeviceInfo() and no device_id.
+    im = entry.runtime_data.integration_manager
+    assert im.build_auto_tracker_device_info("02:00:00:00:10:02") == DeviceInfo()
+    unattached_ent = next(
+        e
+        for e in entity_registry.entities.values()
+        if e.unique_id.endswith("_02:00:00:00:10:02_device_tracker")
+    )
+    assert unattached_ent.device_id is None
+    entity_registry.async_update_entity(unattached_ent.entity_id, hidden_by=None)
+
+    ap_mac_ent = next(
+        e
+        for e in entity_registry.entities.values()
+        if e.unique_id.endswith("_02:00:00:00:01:01_device_tracker")
+    )
+    entity_registry.async_update_entity(ap_mac_ent.entity_id, hidden_by=None)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+
+    unattached_state = _device_tracker_state_for_unique_suffix(
+        hass, "_02:00:00:00:10:02_device_tracker"
+    )
+    assert unattached_state.name == "Unattached Phone"
+    ap_mac_state = _device_tracker_state_for_unique_suffix(
+        hass, "_02:00:00:00:01:01_device_tracker"
+    )
+    assert ap_mac_state.name != "Office AP AP Client"
+    assert ap_mac_state.name in ("AP Client", "Office AP", "02:00:00:00:01:01")
 
 
 async def test_d17_empty_inventory_suspends_auto_tracker_pruning(
@@ -1889,6 +2143,7 @@ async def test_duplicate_stainfo_consistency_and_edge_cases(
         ):
             await entry.runtime_data.coordinator.async_refresh()
             await hass.async_block_till_done()
+        assert wm.get_matched_sta_connection("02-00-00-00-10-AA") is None
         assert hass.states.get(alt_entry.entity_id).state == STATE_NOT_HOME
 
         with (
