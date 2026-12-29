@@ -940,10 +940,10 @@ class FirewallaWirelessManager(FirewallaBaseManager):
         return sta
 
     def get_matched_wifi_sta_connections(self) -> tuple[FirewallaStaConnection, ...]:
-        """Return all staInfo connections that resolve to configured APs."""
+        """Return all deduplicated staInfo connections resolving to configured APs."""
         return tuple(
             sta
-            for sta in self._sta_connections
+            for sta in self._sta_by_mac.values()
             if sta.ap_asset_id is not None and not self.is_switch(sta.ap_asset_id)
         )
 

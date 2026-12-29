@@ -879,6 +879,71 @@
           },
           "host_device_type": {
             "name": "Device type"
+          }
+        }
+      }
+    },
+    "button": {
+      "sync_runtime": {
+        "name": "Sync runtime",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_runtime_sync_button": "Requests an immediate refresh of the Firewalla runtime snapshot"
+            }
+          }
+        }
+      }
+    },
+    "device_tracker": {
+      "auto_presence": {
+        "name": "{host_name}",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_device_tracker_presence": "Shows whether the selected device tracker is currently home or away based on Firewalla router presence"
+            }
+          },
+          "connection_type": {
+            "name": "Connection type"
+          },
+          "host_ip": {
+            "name": "IP address"
+          },
+          "last_active_at": {
+            "name": "Last active"
+          },
+          "last_active_at_timestamp": {
+            "name": "Last active (epoch)"
+          },
+          "network_name": {
+            "name": "Network name"
+          },
+          "host_group": {
+            "name": "Host group"
+          },
+          "away_window_seconds": {
+            "name": "Away window (seconds)"
+          },
+          "dns_hostname": {
+            "name": "DNS hostname"
+          },
+          "dns_domain": {
+            "name": "DNS domain"
+          },
+          "dns_fqdn": {
+            "name": "DNS fully qualified name"
+          },
+          "host_device_type": {
+            "name": "Device type"
           },
           "ap_mac": {
             "name": "AP MAC"
@@ -911,27 +976,6 @@
             "name": "Details truncated"
           }
         }
-      }
-    },
-    "button": {
-      "sync_runtime": {
-        "name": "Sync runtime",
-        "state_attributes": {
-          "integration": {
-            "name": "Integration"
-          },
-          "purpose": {
-            "name": "Purpose",
-            "state": {
-              "purpose_runtime_sync_button": "Requests an immediate refresh of the Firewalla runtime snapshot"
-            }
-          }
-        }
-      }
-    },
-    "device_tracker": {
-      "auto_presence": {
-        "name": "{host_name}"
       },
       "presence": {
         "name": "Presence",

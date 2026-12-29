@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_HOME, STATE_NOT_HOME, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, State
@@ -1635,3 +1638,817 @@ async def test_d17_empty_inventory_suspends_auto_tracker_pruning(
         )
     )
     assert entity_registry.async_get(auto_entry.entity_id) is not None
+
+
+def test_auto_presence_and_presence_translations_match() -> None:
+    """Auto-presence and presence share the exact same state_attributes labels."""
+    en_path = (
+        Path(__file__).resolve().parents[3]
+        / "custom_components"
+        / "firewalla_local"
+        / "translations"
+        / "en.json"
+    )
+    data = json.loads(en_path.read_text(encoding="utf-8"))
+    dt_section = data["entity"]["device_tracker"]
+    assert (
+        dt_section["auto_presence"]["state_attributes"]
+        == dt_section["presence"]["state_attributes"]
+    )
+    assert len(dt_section["auto_presence"]["state_attributes"]) == 23
+
+
+async def test_duplicate_stainfo_consistency_and_edge_cases(
+    hass: HomeAssistant,
+) -> None:
+    """Duplicate staInfo, uplink exclusion, blank names, alt MACs, Wi-Fi loss."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={
+            CONF_WIFI_CLIENT_TRACKERS: True,
+            CONF_WIRED_CLIENT_TRACKERS: True,
+        },
+    )
+    entry.add_to_hass(hass)
+    entity_registry = er.async_get(hass)
+    # Pre-register an entry with uppercase/dash MAC spelling in unique_id.
+    alt_entry = entity_registry.async_get_or_create(
+        "device_tracker",
+        DOMAIN,
+        f"{entry.entry_id}_02-00-00-00-10-AA_device_tracker",
+        config_entry=entry,
+    )
+
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Living Room AP"},
+                    },
+                    "02:00:00:00:02:01": {
+                        "model": "fwsw-10",
+                        "sysConfig": {"name": "Core Switch"},
+                    },
+                }
+            }
+        },
+        "hosts": [
+            # Duplicate staInfo pair 1: first matched, second unmatched -> last-wins
+            # means unmatched, so get_matched_wifi_sta_connections must NOT emit it.
+            {
+                "mac": "02:00:00:00:10:01",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "ssid": "HomeWiFi",
+                    "band": "5g",
+                },
+            },
+            {
+                "mac": "02:00:00:00:10:01",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:99:99",
+                    "ssid": "Unknown",
+                },
+            },
+            # Duplicate staInfo pair 2: first unmatched, second matched -> matched.
+            {
+                "mac": "02:00:00:00:10:02",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:99:99",
+                    "ssid": "Unknown",
+                },
+            },
+            {
+                "mac": "02:00:00:00:10:02",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "bssid": "02:00:00:00:01:0a",
+                    "ssid": "HomeWiFi",
+                    "band": "6g",
+                },
+            },
+            # Blank host_name with alternate MAC spelling.
+            {
+                "mac": "02:00:00:00:10:aa",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "ssid": "HomeWiFi",
+                    "band": "5g",
+                },
+            },
+        ],
+        "switchTopology": {
+            "info": {
+                "tree": [
+                    {
+                        "type": "switch",
+                        "mac": "02:00:00:00:02:01",
+                        "name": "Core Switch",
+                        "child_port": "1",
+                        "children": [
+                            {
+                                # Uplink-port host (raw parent_port == child_port).
+                                "type": "device",
+                                "mac": "02:00:00:00:11:99",
+                                "connectionType": "wired",
+                                "parent_port": "1",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    }
+
+    snapshot = _snapshot_with_hosts(
+        FirewallaHostRuntime(
+            mac="02:00:00:00:10:01",
+            host_name="Dup Unmatched",
+            ip_address="192.168.200.51",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="02:00:00:00:10:02",
+            host_name="Dup Matched",
+            ip_address="192.168.200.52",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="02:00:00:00:10:aa",
+            host_name="",
+            ip_address="192.168.200.53",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="02:00:00:00:11:99",
+            host_name="Uplink Host",
+            ip_address="192.168.200.54",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+    )
+
+    with (
+        patch(
+            "custom_components.firewalla_local.managers.host_manager.dt_util.utcnow",
+            return_value=_PATCHED_NOW,
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        wm = entry.runtime_data.wireless_manager
+        matched_macs = {sta.mac for sta in wm.get_matched_wifi_sta_connections()}
+        assert "02:00:00:00:10:01" not in matched_macs
+        assert wm.get_matched_sta_connection("02:00:00:00:10:01") is None
+        assert "02:00:00:00:10:02" in matched_macs
+        assert wm.get_matched_sta_connection("02:00:00:00:10:02") is not None
+
+        # Uplink-port host excluded from wired auto trackers.
+        assert not any(
+            e.unique_id.endswith("_02:00:00:00:11:99_device_tracker")
+            for e in entity_registry.entities.values()
+        )
+        # Duplicate unmatched-last MAC did not create an auto tracker.
+        assert not any(
+            e.unique_id.endswith("_02:00:00:00:10:01_device_tracker")
+            for e in entity_registry.entities.values()
+        )
+
+        # Alternate unique_id string is preserved and blank host_name falls back to MAC.
+        reloaded_alt = entity_registry.async_get(alt_entry.entity_id)
+        assert reloaded_alt is not None
+        assert (
+            reloaded_alt.unique_id
+            == f"{entry.entry_id}_02-00-00-00-10-AA_device_tracker"
+        )
+        alt_state = hass.states.get(alt_entry.entity_id)
+        assert alt_state is not None
+        assert alt_state.name == "02:00:00:00:10:aa"
+        assert alt_state.state == STATE_HOME
+
+        # Wi-Fi loss -> away; Wi-Fi recovery -> home.
+        loss_payload = {
+            "policyRules": [],
+            "networkConfig": payload["networkConfig"],
+            "hosts": [],
+        }
+        with (
+            patch(
+                "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+                new=AsyncMock(return_value=loss_payload),
+            ),
+            patch(
+                "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+                return_value=snapshot,
+            ),
+        ):
+            await entry.runtime_data.coordinator.async_refresh()
+            await hass.async_block_till_done()
+        assert hass.states.get(alt_entry.entity_id).state == STATE_NOT_HOME
+
+        with (
+            patch(
+                "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+                new=AsyncMock(return_value=payload),
+            ),
+            patch(
+                "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+                return_value=snapshot,
+            ),
+        ):
+            await entry.runtime_data.coordinator.async_refresh()
+            await hass.async_block_till_done()
+        assert hass.states.get(alt_entry.entity_id).state == STATE_HOME
+
+
+@pytest.mark.parametrize(
+    ("wifi_enabled", "wired_enabled", "expected_macs"),
+    [
+        (False, False, set()),
+        (True, False, {"02:00:00:00:10:01"}),
+        (False, True, {"02:00:00:00:11:01"}),
+        (True, True, {"02:00:00:00:10:01", "02:00:00:00:11:01"}),
+    ],
+)
+async def test_auto_tracker_all_four_option_combinations_and_d17_retention(
+    hass: HomeAssistant,
+    wifi_enabled: bool,
+    wired_enabled: bool,
+    expected_macs: set[str],
+) -> None:
+    """Each of the 4 option combinations creates and retains the exact D17 set."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={
+            CONF_WIFI_CLIENT_TRACKERS: wifi_enabled,
+            CONF_WIRED_CLIENT_TRACKERS: wired_enabled,
+        },
+    )
+    entry.add_to_hass(hass)
+    entity_registry = er.async_get(hass)
+    # Pre-seed an existing dormant wired-known MAC and a Wi-Fi-station MAC.
+    dormant_wired = entity_registry.async_get_or_create(
+        "device_tracker",
+        DOMAIN,
+        f"{entry.entry_id}_02:00:00:00:11:02_device_tracker",
+        config_entry=entry,
+    )
+    former_wifi = entity_registry.async_get_or_create(
+        "device_tracker",
+        DOMAIN,
+        f"{entry.entry_id}_02:00:00:00:10:01_device_tracker",
+        config_entry=entry,
+    )
+
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {"model": "fwap-D"},
+                    "02:00:00:00:02:01": {"model": "fwsw-10"},
+                }
+            }
+        },
+        "hosts": [
+            {
+                "mac": "02:00:00:00:10:01",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "ssid": "HomeWiFi",
+                    "band": "5g",
+                },
+            }
+        ],
+        "switchTopology": {
+            "info": {
+                "tree": [
+                    {
+                        "type": "switch",
+                        "mac": "02:00:00:00:02:01",
+                        "children": [
+                            {
+                                "type": "device",
+                                "mac": "02:00:00:00:11:01",
+                                "connectionType": "wired",
+                                "parent_port": "2",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    }
+    snapshot = _snapshot_with_hosts(
+        FirewallaHostRuntime(
+            mac="02:00:00:00:10:01",
+            host_name="WiFi Client",
+            ip_address="192.168.200.51",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="02:00:00:00:11:01",
+            host_name="Wired Client",
+            ip_address="192.168.200.52",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="02:00:00:00:11:02",
+            host_name="Dormant Wired",
+            ip_address="192.168.200.53",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+    )
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    created_suffixes = {
+        e.unique_id.removeprefix(f"{entry.entry_id}_").removesuffix("_device_tracker")
+        for e in er.async_entries_for_config_entry(entity_registry, entry.entry_id)
+        if e.domain == "device_tracker"
+    }
+    expected_retained = set(expected_macs)
+    if wifi_enabled or wired_enabled:
+        expected_retained.add("02:00:00:00:11:02")
+    assert created_suffixes == expected_retained
+    assert (entity_registry.async_get(dormant_wired.entity_id) is not None) is (
+        wifi_enabled or wired_enabled
+    )
+    assert (
+        entity_registry.async_get(former_wifi.entity_id) is not None
+    ) is wifi_enabled
+
+
+async def test_dynamic_auto_tracker_addition_and_reload_listener_dedup(
+    hass: HomeAssistant,
+) -> None:
+    """New Wi-Fi/wired hosts add dynamically; reload does not duplicate listeners."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={
+            CONF_WIFI_CLIENT_TRACKERS: True,
+            CONF_WIRED_CLIENT_TRACKERS: True,
+        },
+    )
+    entry.add_to_hass(hass)
+    entity_registry = er.async_get(hass)
+    device_registry = dr.async_get(hass)
+
+    base_payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {"model": "fwap-D"},
+                    "02:00:00:00:02:01": {"model": "fwsw-10"},
+                }
+            }
+        },
+    }
+    base_snapshot = _snapshot_with_hosts(_box_host())
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=base_payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=base_snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        assert (
+            sum(
+                1
+                for e in er.async_entries_for_config_entry(
+                    entity_registry, entry.entry_id
+                )
+                if e.domain == "device_tracker"
+            )
+            == 0
+        )
+
+        # New Wi-Fi and wired hosts appear on a subsequent poll without reload.
+        dynamic_payload: dict[str, object] = {
+            **base_payload,
+            "hosts": [
+                {
+                    "mac": "02:00:00:00:20:01",
+                    "staInfo": {
+                        "assetUID": "02:00:00:00:01:01",
+                        "ssid": "HomeWiFi",
+                        "band": "5g",
+                    },
+                }
+            ],
+            "switchTopology": {
+                "info": {
+                    "tree": [
+                        {
+                            "type": "switch",
+                            "mac": "02:00:00:00:02:01",
+                            "children": [
+                                {
+                                    "type": "device",
+                                    "mac": "02:00:00:00:20:02",
+                                    "connectionType": "wired",
+                                    "parent_port": "4",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            },
+        }
+        dynamic_snapshot = _snapshot_with_hosts(
+            _box_host(),
+            FirewallaHostRuntime(
+                mac="02:00:00:00:20:01",
+                host_name="Dynamic WiFi",
+                ip_address="192.168.200.71",
+                group_name=None,
+                network_name=None,
+                connection_type=None,
+                last_active=1774285600.0,
+                download_bytes=None,
+                upload_bytes=None,
+                stale=False,
+            ),
+            FirewallaHostRuntime(
+                mac="02:00:00:00:20:02",
+                host_name="Dynamic Wired",
+                ip_address="192.168.200.72",
+                group_name=None,
+                network_name=None,
+                connection_type=None,
+                last_active=1774285600.0,
+                download_bytes=None,
+                upload_bytes=None,
+                stale=False,
+            ),
+        )
+        with (
+            patch(
+                "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+                new=AsyncMock(return_value=dynamic_payload),
+            ),
+            patch(
+                "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+                return_value=dynamic_snapshot,
+            ),
+        ):
+            await entry.runtime_data.coordinator.async_refresh()
+            await hass.async_block_till_done()
+
+            assert (
+                sum(
+                    1
+                    for e in er.async_entries_for_config_entry(
+                        entity_registry, entry.entry_id
+                    )
+                    if e.domain == "device_tracker"
+                )
+                == 2
+            )
+            listener_count_before = len(entry.runtime_data.coordinator._listeners)
+            device_count_before = len(
+                dr.async_entries_for_config_entry(device_registry, entry.entry_id)
+            )
+
+            # Reloading preserves listener count and device count (no dupes).
+            assert await hass.config_entries.async_reload(entry.entry_id)
+            await hass.async_block_till_done()
+            assert (
+                len(entry.runtime_data.coordinator._listeners) == listener_count_before
+            )
+            assert (
+                len(dr.async_entries_for_config_entry(device_registry, entry.entry_id))
+                == device_count_before
+            )
+
+
+async def test_orphaned_mac_only_device_release_and_protected_devices(
+    hass: HomeAssistant,
+) -> None:
+    """Removed auto trackers release orphaned MAC devices but keep protected ones."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+    device_registry = dr.async_get(hass)
+    entity_registry = er.async_get(hass)
+
+    foreign_entry = MockConfigEntry(domain="upnp", unique_id="foreign-upnp")
+    foreign_entry.add_to_hass(hass)
+    foreign_device = device_registry.async_get_or_create(
+        config_entry_id=foreign_entry.entry_id,
+        identifiers={("upnp", "wan-gateway")},
+    )
+
+    snapshot = _snapshot_with_hosts(_box_host())
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    # (a) Orphaned MAC-only device with NO remaining same-entry entities.
+    orphan_mac_dev = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        connections={(dr.CONNECTION_NETWORK_MAC, "02:00:00:00:aa:11")},
+        name="Orphan MAC Only",
+    )
+    entity_registry.async_get_or_create(
+        "device_tracker",
+        DOMAIN,
+        f"{entry.entry_id}_02:00:00:00:aa:11_device_tracker",
+        config_entry=entry,
+        device_id=orphan_mac_dev.id,
+    )
+
+    # (b) MAC-only device that STILL has another same-entry entity.
+    shared_mac_dev = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        connections={(dr.CONNECTION_NETWORK_MAC, "02:00:00:00:aa:22")},
+        name="Shared MAC Only",
+    )
+    entity_registry.async_get_or_create(
+        "device_tracker",
+        DOMAIN,
+        f"{entry.entry_id}_02:00:00:00:aa:22_device_tracker",
+        config_entry=entry,
+        device_id=shared_mac_dev.id,
+    )
+    entity_registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        f"{entry.entry_id}_extra_sensor",
+        config_entry=entry,
+        device_id=shared_mac_dev.id,
+    )
+
+    # (c) Protected AP device with an auto tracker attached.
+    ap_dev = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, "license-123_ap_02:00:00:00:01:01")},
+        name="Protected AP",
+    )
+    entity_registry.async_get_or_create(
+        "device_tracker",
+        DOMAIN,
+        f"{entry.entry_id}_02:00:00:00:01:01_device_tracker",
+        config_entry=entry,
+        device_id=ap_dev.id,
+    )
+
+    await (
+        entry.runtime_data.integration_manager.async_reconcile_device_tracker_entities(
+            (),
+            wifi_client_trackers_enabled=False,
+            wired_client_trackers_enabled=False,
+        )
+    )
+
+    assert device_registry.async_get(orphan_mac_dev.id) is None
+    assert device_registry.async_get(shared_mac_dev.id) is not None
+    assert device_registry.async_get(ap_dev.id) is not None
+    assert device_registry.async_get(foreign_device.id) is not None
+
+
+async def test_network_map_reader_contract(hass: HomeAssistant) -> None:
+    """Published is_wired and AP/switch fields satisfy the network-map contract."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={
+            CONF_DEVICE_TRACKERS: ["AA:BB:CC:DD:EE:01", "AA:BB:CC:DD:EE:02"],
+        },
+    )
+    entry.add_to_hass(hass)
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Office AP"},
+                    },
+                    "02:00:00:00:02:01": {
+                        "model": "fwsw-10",
+                        "sysConfig": {"name": "Rack Switch"},
+                    },
+                }
+            }
+        },
+        "hosts": [
+            {
+                "mac": "AA:BB:CC:DD:EE:01",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "bssid": "02:00:00:00:01:0f",
+                    "ssid": "CorpNet",
+                    "band": "6g",
+                },
+            }
+        ],
+        "switchTopology": {
+            "info": {
+                "tree": [
+                    {
+                        "type": "switch",
+                        "mac": "02:00:00:00:02:01",
+                        "children": [
+                            {
+                                "type": "device",
+                                "mac": "AA:BB:CC:DD:EE:02",
+                                "connectionType": "wired",
+                                "parent_port": "7",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    }
+    snapshot = _snapshot_with_hosts(
+        FirewallaHostRuntime(
+            mac="AA:BB:CC:DD:EE:01",
+            host_name="WiFi Node",
+            ip_address="192.168.200.81",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="AA:BB:CC:DD:EE:02",
+            host_name="Wired Node",
+            ip_address="192.168.200.82",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+    )
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    wifi = _device_tracker_state_for_unique_suffix(
+        hass, "_AA:BB:CC:DD:EE:01_device_tracker"
+    )
+    assert wifi.attributes[ATTR_DEVICE_TRACKER_IS_WIRED] is False
+    assert wifi.attributes[ATTR_DEVICE_TRACKER_AP_MAC] == "02:00:00:00:01:01"
+    assert wifi.attributes[ATTR_DEVICE_TRACKER_BSSID] == "02:00:00:00:01:0f"
+    assert wifi.attributes[ATTR_DEVICE_TRACKER_ACCESS_POINT] == "Office AP"
+    assert wifi.attributes[ATTR_DEVICE_TRACKER_SSID] == "CorpNet"
+    assert wifi.attributes[ATTR_DEVICE_TRACKER_BAND] == "6g"
+
+    wired = _device_tracker_state_for_unique_suffix(
+        hass, "_AA:BB:CC:DD:EE:02_device_tracker"
+    )
+    assert wired.attributes[ATTR_DEVICE_TRACKER_IS_WIRED] is True
+    assert wired.attributes[ATTR_DEVICE_TRACKER_SWITCH_MAC] == "02:00:00:00:02:01"
+    assert wired.attributes[ATTR_SWITCH_NAME] == "Rack Switch"
+    assert wired.attributes[ATTR_DEVICE_TRACKER_SWITCH_PORT] == 7
