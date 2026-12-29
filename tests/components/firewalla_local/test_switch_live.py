@@ -898,3 +898,98 @@ def test_normalize_topology_port() -> None:
     assert normalize_topology_port(None) is None
     assert normalize_topology_port(True) is None
     assert normalize_topology_port(-1) is None
+
+
+def test_normalize_topology_port_rejects_overlong_digits() -> None:
+    """Test overlong digit ports read as absent instead of raising."""
+    assert normalize_topology_port("1" * 11) is None
+    assert normalize_topology_port("1" * 4301) is None
+    assert normalize_topology_port(10**11) is None
+    assert normalize_topology_port(10**5000) is None
+    # Non-digit labels still pass through; the entity bounds them.
+    assert normalize_topology_port("s" * 200) == "s" * 200
+
+
+def test_topology_survives_switch_info_grace_with_non_mac_asset_id() -> None:
+    """Test uplinks resolve through the grace window for non-MAC asset IDs.
+
+    The switch is keyed by a non-MAC asset ID while its live record carries
+    the MAC. When switchInfo drops out transiently, the retained live MAC
+    re-seeds the lookup so the topology tree keeps resolving.
+    """
+    asset_id = "asset-sw-9"
+    tree = [
+        {
+            "type": "firewalla",
+            "mac": _BOX_MAC,
+            "name": "Firewalla",
+            "child_port": "48",
+            "children": [
+                {
+                    "type": "switch",
+                    "mac": _SWITCH_MAC,
+                    "name": "Tree Switch",
+                    "child_port": "1",
+                    "parent_port": "48",
+                    "children": [
+                        {
+                            "type": "device",
+                            "connectionType": "wired",
+                            "mac": _HOST_MAC,
+                            "parent_port": "2",
+                        }
+                    ],
+                }
+            ],
+        }
+    ]
+
+    def _refresh_payload(*, with_switch_info: bool) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "networkConfig": {
+                "apc": {
+                    "assets": {
+                        asset_id: {
+                            "model": "fwsw-B",
+                            "sysConfig": {"name": "Non-MAC Switch"},
+                        }
+                    }
+                }
+            },
+            "switchTopology": {"info": {"tree": tree}},
+        }
+        if with_switch_info:
+            record = _switch_record()
+            record["mac"] = _SWITCH_MAC
+            payload["switchInfo"] = {"info": {asset_id: record}, "errors": []}
+        return payload
+
+    manager = _make_manager()
+    manager.handle_refresh(_refresh_payload(with_switch_info=True))
+    assert manager.get_switch_live(asset_id) is not None
+    uplink = manager.get_switch_uplink(asset_id)
+    assert uplink is not None and uplink.uplink_port == 1
+    attachment = manager.get_wired_attachment(_HOST_MAC)
+    assert attachment is not None and attachment.switch_asset_id == asset_id
+
+    # Misses 1 and 2 keep the retained live MAC in the lookup.
+    manager.handle_refresh(_refresh_payload(with_switch_info=False))
+    assert manager.get_switch_live(asset_id) is not None
+    uplink = manager.get_switch_uplink(asset_id)
+    assert uplink is not None and uplink.uplink_port == 1
+    attachment = manager.get_wired_attachment(_HOST_MAC)
+    assert attachment is not None and attachment.switch_asset_id == asset_id
+    manager.handle_refresh(_refresh_payload(with_switch_info=False))
+    assert manager.get_switch_live(asset_id) is not None
+    assert manager.get_switch_uplink(asset_id) is not None
+    attachment = manager.get_wired_attachment(_HOST_MAC)
+    assert attachment is not None and attachment.switch_asset_id == asset_id
+
+    # The third miss expires the cache: the uplink drops, and the
+    # attachment loses its asset resolution while keeping the switch MAC.
+    manager.handle_refresh(_refresh_payload(with_switch_info=False))
+    assert manager.get_switch_live(asset_id) is None
+    assert manager.get_switch_uplink(asset_id) is None
+    attachment = manager.get_wired_attachment(_HOST_MAC)
+    assert attachment is not None
+    assert attachment.switch_asset_id is None

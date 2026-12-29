@@ -577,6 +577,9 @@
           "healthy": {
             "name": "Health state"
           },
+          "details_truncated": {
+            "name": "Details truncated"
+          },
           "purpose": {
             "name": "Purpose",
             "state": {

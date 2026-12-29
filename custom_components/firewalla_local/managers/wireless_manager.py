@@ -219,11 +219,22 @@ def _as_int_list(value: object) -> tuple[int, ...]:
 
 
 def _raw_port_str(value: object) -> str | None:
-    """Return a stripped non-empty raw port string for uplink comparison."""
+    """Return a stripped non-empty raw port string for uplink comparison.
+
+    Overlong digit strings are not port numbers: like the configured and
+    live port parsers, values over 10 digits read as absent instead of
+    risking an unbounded ``int`` conversion.
+    """
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
-        return str(value) if value >= 0 else None
+        if value < 0:
+            return None
+        try:
+            raw = str(value)
+        except ValueError:
+            return None
+        return raw if len(raw) <= 10 else None
     return _as_str(value)
 
 
@@ -232,11 +243,15 @@ def normalize_topology_port(value: object) -> int | str | None:
 
     ASCII whole-number strings become ``int``; ``""``, whitespace-only, and
     ``None`` return ``None``; non-numeric strings are returned stripped.
+    Digit strings over 10 characters read as absent rather than risking an
+    unbounded ``int`` conversion.
     """
     raw = _raw_port_str(value)
     if raw is None:
         return None
     if raw.isascii() and raw.isdigit():
+        if len(raw) > 10:
+            return None
         return int(raw)
     return raw
 
@@ -1300,6 +1315,10 @@ class FirewallaWirelessManager(FirewallaBaseManager):
         good data for two successful refreshes, then drops it so switch
         entities go unavailable instead of showing stale values. This timer
         is independent of the topology retention above.
+
+        Retained live MACs re-seed the asset lookup every refresh, so
+        topology parsing keeps resolving switches keyed by non-MAC asset
+        IDs through the whole grace window.
         """
         parsed = self._parse_switches_live()
         if parsed:
@@ -1312,6 +1331,9 @@ class FirewallaWirelessManager(FirewallaBaseManager):
                 self._switches_live = {}
                 self._missing_switch_polls = 0
                 self._prune_switch_cpu_memory(set())
+        for asset_id, live in self._switches_live.items():
+            if live.mac is not None and self.is_switch(asset_id):
+                self._ap_lookup.setdefault(live.mac, asset_id)
 
     def _prune_switch_cpu_memory(self, present_asset_ids: set[str]) -> None:
         """Drop CPU state for switches with no live data.
@@ -1352,9 +1374,6 @@ class FirewallaWirelessManager(FirewallaBaseManager):
             if asset_id in live_by_switch:
                 continue
             live_by_switch[asset_id] = self._build_switch_live(asset_id, raw_record)
-            record_mac = _format_valid_mac(raw_record.get(_RAW_MAC_KEY))
-            if record_mac is not None:
-                self._ap_lookup.setdefault(record_mac, asset_id)
         return live_by_switch
 
     def _build_switch_live(
