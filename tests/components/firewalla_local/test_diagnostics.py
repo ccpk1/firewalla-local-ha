@@ -628,6 +628,61 @@ def _reachable_string_fields(root: type) -> dict[str, type]:
     return found
 
 
+def test_snapshot_masks_first_found_and_doh_servers() -> None:
+    """Test host-discovery timestamps and DoH endpoints are masked by key.
+
+    Neither is caught by a scalar pattern (numeric timestamps, public resolver
+    domains), so the identifying-key set is what catches them. Masked without
+    breaking the `last_active` telemetry the leak test asserts on.
+    """
+    snapshot = {
+        "first_found": 1774285600.0,
+        "firstfound": 1774285600,
+        "doh_servers": ["dns.quad9.net", "dns10.quad9.net"],
+        "last_active": 1774285600.0,
+    }
+
+    redacted = redact_runtime_snapshot(snapshot)
+
+    assert redacted["first_found"] == "**REDACTED**"
+    assert redacted["firstfound"] == "**REDACTED**"
+    assert redacted["doh_servers"] == "**REDACTED**"
+    assert redacted["last_active"] == 1774285600.0
+
+    serialized = json.dumps(redacted)
+    assert "dns.quad9.net" not in serialized
+    assert "dns10.quad9.net" not in serialized
+
+    # The string-field guard treats these keys as redacted-by-key, so a new
+    # snapshot field with a similar shape fails there instead of leaking.
+    assert redact_runtime_snapshot({"first_found": "canary.example.com"}) == {
+        "first_found": "**REDACTED**"
+    }
+    assert redact_runtime_snapshot({"doh_servers": "canary.example.com"}) == {
+        "doh_servers": "**REDACTED**"
+    }
+
+
+def test_sentinels_survive_neither_snapshot_path() -> None:
+    """Test recognizable synthetic sentinels never survive snapshot diagnostics."""
+    snapshot = {
+        "first_found": "SENTINEL-FIRST-FOUND-7f3a",
+        "doh_servers": ["SENTINEL-DOH-7f3a.example.net"],
+        "device_name": "SENTINEL-DEVICE-7f3a",
+        "note": "sentinel-7f3a@example.com",
+    }
+
+    serialized = json.dumps(redact_runtime_snapshot(snapshot))
+
+    for sentinel in (
+        "SENTINEL-FIRST-FOUND-7f3a",
+        "SENTINEL-DOH-7f3a",
+        "SENTINEL-DEVICE-7f3a",
+        "sentinel-7f3a@example.com",
+    ):
+        assert sentinel not in serialized
+
+
 def test_the_verbatim_field_list_is_not_stale() -> None:
     """Every declared-verbatim field still exists, so the list cannot rot silently.
 
