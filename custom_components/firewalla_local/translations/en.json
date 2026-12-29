@@ -199,6 +199,27 @@
           },
           "host_name": {
             "name": "Latest alarm host"
+          },
+          "weak_passwords": {
+            "name": "Weak passwords"
+          },
+          "last_weak_password_scan_at": {
+            "name": "Last weak password scan at"
+          },
+          "last_weak_password_scan_at_timestamp": {
+            "name": "Last weak password scan at (epoch)"
+          },
+          "blocked_destinations_today": {
+            "name": "Blocked destinations today"
+          },
+          "blocked_inbound_today": {
+            "name": "Blocked inbound today"
+          },
+          "upnp_mappings": {
+            "name": "UPnP mappings"
+          },
+          "details_truncated": {
+            "name": "Details truncated"
           }
         }
       },
@@ -309,6 +330,12 @@
           },
           "auto_upgrade": {
             "name": "Auto upgrade"
+          },
+          "new_hosts_24h": {
+            "name": "New hosts (24h)"
+          },
+          "new_hosts_7d": {
+            "name": "New hosts (7d)"
           },
           "stp_enabled": {
             "name": "Spanning tree enabled"

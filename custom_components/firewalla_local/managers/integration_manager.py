@@ -33,9 +33,13 @@ from ..helpers.device_registry import via_device_kwargs
 from ..models import (
     FirewallaApplianceIdentityInput,
     FirewallaApplianceRuntimeInput,
+    FirewallaBlockedCategorySummary,
+    FirewallaBlockedDestinationsSummary,
+    FirewallaBlockedInboundSummary,
     FirewallaDiskUsageInput,
     FirewallaGroupRuntime,
     FirewallaHostRuntime,
+    FirewallaInboundRegion,
     FirewallaInternetQualitySample,
     FirewallaNetwork,
     FirewallaNetworkHostRanking,
@@ -57,6 +61,8 @@ from ..models import (
     FirewallaSystemPortState,
     FirewallaSystemSettings,
     FirewallaSystemStatus,
+    FirewallaUpnpMapping,
+    FirewallaUpnpSummary,
     FirewallaUsageHistoryDeviceUsage,
     FirewallaUsageHistoryEntry,
     FirewallaUsageHistoryInterval,
@@ -75,6 +81,7 @@ from ..models import (
     FirewallaWanEventStatus,
     FirewallaWanInterface,
     FirewallaWanUsageSummary,
+    FirewallaWeakPasswordSummary,
 )
 from ..utils.flow import (
     FlowHostActivity,
@@ -101,6 +108,7 @@ from ..utils.network import (
 )
 from ..utils.values import (
     normalized_bool,
+    normalized_epoch_seconds,
     normalized_float,
     normalized_int,
     normalized_integral_int,
@@ -678,6 +686,277 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         if no_auto_upgrade is None:
             return None
         return not no_auto_upgrade
+
+    def get_weak_password_summary(
+        self,
+    ) -> FirewallaWeakPasswordSummary | None:
+        """Return the newest complete weak-password scan summary.
+
+        Finding contents are never inspected: a result row with a nonempty
+        ``result`` list counts as weak and only its host label is kept.
+        """
+        raw_scan = (self.coordinator.last_init_payload or {}).get(
+            _RAW_WEAK_PASSWORD_SCAN_KEY
+        )
+        if not isinstance(raw_scan, Mapping):
+            return None
+        raw_tasks = raw_scan.get("tasks")
+        if not isinstance(raw_tasks, Mapping):
+            return None
+
+        completed_tasks: list[tuple[float, str, Mapping[str, object]]] = []
+        for task_id, task in raw_tasks.items():
+            if not isinstance(task, Mapping):
+                continue
+            if normalized_string(task.get("state")) != "complete":
+                continue
+            ets = normalized_epoch_seconds(task.get("ets"))
+            ts = normalized_epoch_seconds(task.get("ts"))
+            sort_epoch = ets if ets is not None else (ts if ts is not None else 0.0)
+            completed_tasks.append((sort_epoch, str(task_id), task))
+        if not completed_tasks:
+            return None
+        _, _, newest_task = max(completed_tasks, key=lambda item: (item[0], item[1]))
+
+        raw_results = newest_task.get("results")
+        if not isinstance(raw_results, list):
+            return None
+
+        host_manager = getattr(self.coordinator, "host_manager", None)
+        host_name_by_ip: dict[str, str] = {}
+        if host_manager is not None:
+            for host in host_manager.get_hosts():
+                if host.ip_address:
+                    host_name_by_ip.setdefault(
+                        host.ip_address, host.host_name or host.mac
+                    )
+
+        hosts_scanned = 0
+        weak_count = 0
+        weak_hosts: list[str] = []
+        for result_entry in raw_results:
+            if not isinstance(result_entry, Mapping):
+                continue
+            hosts_scanned += 1
+            raw_findings = result_entry.get("result")
+            if not isinstance(raw_findings, list) or not raw_findings:
+                continue
+            weak_count += 1
+            raw_host = normalized_string(result_entry.get("host"))
+            if raw_host is None:
+                continue
+            resolved_name: str | None = None
+            if host_manager is not None:
+                matched_host = host_manager.get_host(raw_host)
+                if matched_host is not None:
+                    resolved_name = matched_host.host_name or matched_host.mac
+                else:
+                    resolved_name = host_name_by_ip.get(raw_host)
+            weak_hosts.append(resolved_name or raw_host)
+
+        return FirewallaWeakPasswordSummary(
+            count=weak_count,
+            hosts_scanned=hosts_scanned,
+            weak_hosts=tuple(weak_hosts),
+        )
+
+    def get_last_weak_password_scan_at(self) -> float | None:
+        """Return the last completed weak-password scan as epoch seconds."""
+        raw_scan = (self.coordinator.last_init_payload or {}).get(
+            _RAW_WEAK_PASSWORD_SCAN_KEY
+        )
+        if not isinstance(raw_scan, Mapping):
+            return None
+        return normalized_epoch_seconds(raw_scan.get(_RAW_LAST_COMPLETED_SCAN_TS_KEY))
+
+    @staticmethod
+    def _select_newest_epoch_entry(
+        raw_entries: object,
+    ) -> tuple[float, Mapping[str, object]] | None:
+        """Return ``(ts_seconds, entry)`` for the newest mapping in a list."""
+        if not isinstance(raw_entries, list):
+            return None
+        candidates: list[tuple[float, int, Mapping[str, object]]] = []
+        for idx, raw_entry in enumerate(raw_entries):
+            if not isinstance(raw_entry, Mapping):
+                continue
+            ts = normalized_epoch_seconds(raw_entry.get("ts"))
+            if ts is None:
+                continue
+            candidates.append((ts, idx, raw_entry))
+        if not candidates:
+            return None
+        newest_ts, _, newest_entry = max(
+            candidates, key=lambda item: (item[0], item[1])
+        )
+        return newest_ts, newest_entry
+
+    def get_blocked_destinations_summary(
+        self,
+    ) -> FirewallaBlockedDestinationsSummary | None:
+        """Return the newest-window blocked-destination summary."""
+        raw_entries = (self.coordinator.last_init_payload or {}).get(
+            _RAW_RECENT_BLOCK_STATS_KEY
+        )
+        newest = self._select_newest_epoch_entry(raw_entries)
+        if newest is None:
+            return None
+        newest_ts, newest_entry = newest
+
+        raw_stats = newest_entry.get("blockStats")
+        if not isinstance(raw_stats, list):
+            return None
+
+        # Integral counters only: a fractional input would be truncated into
+        # a wrong count, so it reads as absent instead.
+        total_destinations = 0
+        max_host_count: int | None = 0 if not raw_stats else None
+        by_category: dict[str, FirewallaBlockedCategorySummary] = {}
+        for stat in raw_stats:
+            if not isinstance(stat, Mapping):
+                continue
+            dest_cnt = normalized_integral_int(stat.get("destCnt"))
+            valid_dest = dest_cnt if dest_cnt is not None and dest_cnt >= 0 else None
+            if valid_dest is not None:
+                total_destinations += valid_dest
+            dev_cnt = normalized_integral_int(stat.get("deviceCnt"))
+            valid_hosts = dev_cnt if dev_cnt is not None and dev_cnt >= 0 else None
+            if valid_hosts is not None:
+                max_host_count = (
+                    valid_hosts
+                    if max_host_count is None
+                    else max(max_host_count, valid_hosts)
+                )
+            category_key = normalized_string(stat.get("key"))
+            if category_key is None:
+                continue
+            cat_dest = valid_dest if valid_dest is not None else 0
+            existing = by_category.get(category_key)
+            if existing is None:
+                by_category[category_key] = FirewallaBlockedCategorySummary(
+                    destinations=cat_dest,
+                    host_count=valid_hosts,
+                )
+            else:
+                merged_hosts = existing.host_count
+                if valid_hosts is not None:
+                    merged_hosts = (
+                        valid_hosts
+                        if merged_hosts is None
+                        else max(merged_hosts, valid_hosts)
+                    )
+                by_category[category_key] = FirewallaBlockedCategorySummary(
+                    destinations=existing.destinations + cat_dest,
+                    host_count=merged_hosts,
+                )
+
+        return FirewallaBlockedDestinationsSummary(
+            count=total_destinations,
+            host_count=max_host_count,
+            by_category=by_category,
+            window_start=newest_ts,
+        )
+
+    def get_blocked_inbound_summary(
+        self,
+    ) -> FirewallaBlockedInboundSummary | None:
+        """Return the newest-window blocked-inbound summary."""
+        raw_entries = (self.coordinator.last_init_payload or {}).get(
+            _RAW_DAILY_INBOUND_BLOCK_STATS_KEY
+        )
+        newest = self._select_newest_epoch_entry(raw_entries)
+        if newest is None:
+            return None
+        newest_ts, newest_entry = newest
+
+        raw_records = newest_entry.get("records")
+        if not isinstance(raw_records, list):
+            return None
+
+        total_count = 0
+        counts_by_region: dict[str, int] = {}
+        for record in raw_records:
+            if not isinstance(record, Mapping):
+                continue
+            cnt = normalized_integral_int(record.get("cnt"))
+            if cnt is None or cnt < 0:
+                continue
+            total_count += cnt
+            region = normalized_string(record.get("country"))
+            if region is not None:
+                counts_by_region[region] = counts_by_region.get(region, 0) + cnt
+
+        raw_region_cnt = normalized_integral_int(newest_entry.get("countryCnt"))
+        region_count = (
+            raw_region_cnt
+            if raw_region_cnt is not None and raw_region_cnt >= 0
+            else None
+        )
+        top_regions = tuple(
+            FirewallaInboundRegion(region=region, count=count)
+            for region, count in sorted(
+                counts_by_region.items(),
+                key=lambda item: (-item[1], item[0]),
+            )
+        )
+        return FirewallaBlockedInboundSummary(
+            count=total_count,
+            region_count=region_count,
+            top_regions=top_regions,
+            window_start=newest_ts,
+        )
+
+    def get_upnp_summary(self) -> FirewallaUpnpSummary | None:
+        """Return the enabled UPnP mapping summary from ``scan.upnp``."""
+        raw_scan = (self.coordinator.last_init_payload or {}).get(_RAW_SCAN_KEY)
+        if not isinstance(raw_scan, Mapping):
+            return None
+        raw_upnp = raw_scan.get(_RAW_UPNP_KEY)
+        if not isinstance(raw_upnp, list):
+            return None
+
+        enabled_count = 0
+        mappings: list[FirewallaUpnpMapping] = []
+        for entry in raw_upnp:
+            if not isinstance(entry, Mapping):
+                continue
+            if normalized_bool(entry.get("enabled")) is not True:
+                continue
+            enabled_count += 1
+            raw_public = entry.get("public")
+            raw_private = entry.get("private")
+            public_port = (
+                normalized_integral_int(raw_public.get("port"))
+                if isinstance(raw_public, Mapping)
+                else None
+            )
+            private_port = (
+                normalized_integral_int(raw_private.get("port"))
+                if isinstance(raw_private, Mapping)
+                else None
+            )
+            private_ip = (
+                (
+                    normalized_string(raw_private.get("host"))
+                    or normalized_string(raw_private.get("ip"))
+                )
+                if isinstance(raw_private, Mapping)
+                else None
+            )
+            mappings.append(
+                FirewallaUpnpMapping(
+                    protocol=normalized_string(entry.get("protocol")),
+                    public_port=public_port,
+                    private_ip=private_ip,
+                    private_port=private_port,
+                    description=normalized_string(entry.get("description")),
+                )
+            )
+
+        return FirewallaUpnpSummary(
+            count=enabled_count,
+            mappings=tuple(mappings),
+        )
 
     async def async_get_wan_usage_reports(
         self,

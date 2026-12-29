@@ -13,6 +13,13 @@ from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.firewalla_local.const import (
+    ATTR_ALARM_ACTIVE_COUNT,
+    ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY,
+    ATTR_ALARM_BLOCKED_INBOUND_TODAY,
+    ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT,
+    ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT_TIMESTAMP,
+    ATTR_ALARM_UPNP_MAPPINGS,
+    ATTR_ALARM_WEAK_PASSWORDS,
     ATTR_AP_ACTIVE_CONNECTIONS,
     ATTR_AP_BACKHAUL_STATE,
     ATTR_AP_BOOTED_AT,
@@ -111,6 +118,8 @@ from custom_components.firewalla_local.const import (
     ATTR_SYSTEM_FAN_SPEED_RPM,
     ATTR_SYSTEM_FLOW_CONTROL,
     ATTR_SYSTEM_LLDP_ENABLED,
+    ATTR_SYSTEM_NEW_HOSTS_7D,
+    ATTR_SYSTEM_NEW_HOSTS_24H,
     ATTR_SYSTEM_PORTS,
     ATTR_SYSTEM_RELEASE_TYPE,
     ATTR_SYSTEM_REMOTE_SUPPORT,
@@ -168,12 +177,14 @@ from custom_components.firewalla_local.helpers.device_registry import (
     async_get_entry_device,
 )
 from custom_components.firewalla_local.models import (
+    FirewallaAlarm,
     FirewallaApplianceIdentityInput,
     FirewallaApplianceRuntimeInput,
     FirewallaDiskUsageInput,
     FirewallaHostRuntime,
     FirewallaRuntimeSnapshot,
 )
+from custom_components.firewalla_local.utils.values import iso_instant
 
 
 def _binary_sensor_state_for_unique_suffix(hass: HomeAssistant, unique_suffix: str):
@@ -3564,6 +3575,298 @@ async def test_system_status_settings_absent_read_unknown(
     assert state.attributes[ATTR_SYSTEM_REMOTE_SUPPORT] is None
     assert state.attributes[ATTR_SYSTEM_RELEASE_TYPE] is None
     assert state.attributes[ATTR_SYSTEM_AUTO_UPGRADE] is None
+
+
+def _inventory_host(
+    mac: str,
+    name: str,
+    *,
+    first_found: float | None,
+    last_active: float | None = 5000.0,
+) -> FirewallaHostRuntime:
+    """Return one inventory host with discovery and activity timestamps."""
+    return FirewallaHostRuntime(
+        mac=mac,
+        host_name=name,
+        ip_address=None,
+        group_name=None,
+        network_name=None,
+        connection_type=None,
+        last_active=last_active,
+        download_bytes=None,
+        upload_bytes=None,
+        stale=False,
+        first_found=first_found,
+    )
+
+
+def _security_payload() -> dict[str, object]:
+    """Return an init payload with populated security and UPnP branches."""
+    return {
+        "policyRules": [],
+        "weakPasswordScanResult": {
+            "lastCompletedScanTs": 1774287000,
+            "tasks": {
+                "task-1": {
+                    "state": "complete",
+                    "ets": 100,
+                    "results": [
+                        {"host": "AA:BB:CC:DD:EE:01", "result": [{"user": "root"}]},
+                        {"host": "unknown-box", "result": [{"user": "admin"}]},
+                        {"host": "AA:BB:CC:DD:EE:02", "result": []},
+                    ],
+                }
+            },
+        },
+        "recentBlockStatsAggr": [
+            {
+                "ts": 1774285600,
+                "blockStats": [
+                    {"key": "ads", "destCnt": 10, "deviceCnt": 2},
+                    {"key": "ads", "destCnt": 5, "deviceCnt": 1},
+                ],
+            }
+        ],
+        "dailyInboundBlockStats": [
+            {
+                "ts": 1774285600,
+                "countryCnt": 2,
+                "records": [
+                    {"country": "US", "cnt": 9},
+                    {"country": "DE", "cnt": 4},
+                ],
+            }
+        ],
+        "scan": {
+            "upnp": [
+                {
+                    "enabled": True,
+                    "protocol": "TCP",
+                    "public": {"port": 8080},
+                    "private": {"host": "cam", "port": 80},
+                    "description": "Cam",
+                }
+            ]
+        },
+    }
+
+
+def _snapshot_with_inventory(
+    *hosts: FirewallaHostRuntime, active_alarms: int = 0
+) -> FirewallaRuntimeSnapshot:
+    """Return a snapshot with inventory hosts and an optional active alarm."""
+    alarms = (
+        (
+            FirewallaAlarm(
+                alarm_id="1728",
+                alarm_type="ALARM_INTEL",
+                device_name="new-laptop",
+                message="test alarm",
+                state="active",
+                is_archived=False,
+                fired_at=4999.0,
+                remote_category=None,
+                remote_host=None,
+                remote_ip=None,
+                remote_app=None,
+                remote_region=None,
+                remote_latitude=None,
+                remote_longitude=None,
+                interface_name=None,
+                protocol=None,
+                severity=None,
+            ),
+        )
+        if active_alarms
+        else ()
+    )
+    return FirewallaRuntimeSnapshot(
+        appliance_identity=FirewallaApplianceIdentityInput(
+            host="192.168.200.1",
+            group_name="Firewalla",
+            device_name=None,
+            model="gold",
+            serial_number="serial-123",
+            software_version="1.0.0",
+        ),
+        appliance_runtime=FirewallaApplianceRuntimeInput(),
+        policy_rules=(),
+        exception_rule_count=0,
+        hosts=hosts,
+        alarms=alarms,
+        active_alarm_count=active_alarms,
+    )
+
+
+async def test_alarm_active_exposes_security_summaries(
+    hass: HomeAssistant,
+) -> None:
+    """Test Alarm Active publishes security summaries without changing is_on."""
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_security_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_inventory(
+                _inventory_host("AA:BB:CC:DD:EE:01", "new-laptop", first_found=4990.0),
+                _inventory_host(
+                    "AA:BB:CC:DD:EE:02", "old-server", first_found=-95000.0
+                ),
+                _inventory_host("AA:BB:CC:DD:EE:03", "no-discovery", first_found=None),
+                active_alarms=1,
+            ),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    alarm_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_alarm_active_binary_sensor"
+    )
+    assert alarm_state is not None
+    assert alarm_state.state == STATE_ON
+    assert alarm_state.attributes[ATTR_ALARM_ACTIVE_COUNT] == 1
+    # The inventory MAC resolves to the host label; unknown raw values stay.
+    assert alarm_state.attributes[ATTR_ALARM_WEAK_PASSWORDS] == {
+        "count": 2,
+        "hosts_scanned": 3,
+        "weak_hosts": ["new-laptop", "unknown-box"],
+    }
+    assert alarm_state.attributes[ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT] == iso_instant(
+        1774287000.0
+    )
+    assert (
+        alarm_state.attributes[ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT_TIMESTAMP]
+        == 1774287000.0
+    )
+    assert alarm_state.attributes[ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY] == {
+        "count": 15,
+        "host_count": 2,
+        "by_category": {"ads": {"destinations": 15, "host_count": 2}},
+        "window_start": iso_instant(1774285600.0),
+        "window_start_timestamp": 1774285600.0,
+    }
+    assert alarm_state.attributes[ATTR_ALARM_BLOCKED_INBOUND_TODAY] == {
+        "count": 13,
+        "region_count": 2,
+        "top_regions": [
+            {"region": "US", "count": 9},
+            {"region": "DE", "count": 4},
+        ],
+        "window_start": iso_instant(1774285600.0),
+        "window_start_timestamp": 1774285600.0,
+    }
+    assert alarm_state.attributes[ATTR_ALARM_UPNP_MAPPINGS] == {
+        "count": 1,
+        "mappings": [
+            {
+                "protocol": "TCP",
+                "public_port": 8080,
+                "private_ip": "cam",
+                "private_port": 80,
+                "description": "Cam",
+            }
+        ],
+    }
+    assert ATTR_DETAILS_TRUNCATED not in alarm_state.attributes
+
+    system_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_system_status_binary_sensor"
+    )
+    assert system_state is not None
+    assert system_state.attributes[ATTR_SYSTEM_NEW_HOSTS_24H] == {
+        "count": 1,
+        "window_seconds": 86400,
+        "hosts": ["new-laptop"],
+    }
+    assert system_state.attributes[ATTR_SYSTEM_NEW_HOSTS_7D] == {
+        "count": 2,
+        "window_seconds": 604800,
+        "hosts": ["new-laptop", "old-server"],
+    }
+    assert ATTR_DETAILS_TRUNCATED not in system_state.attributes
+
+
+async def test_alarm_active_is_off_with_security_but_no_alarms(
+    hass: HomeAssistant,
+) -> None:
+    """Test security summaries never drive the alarm predicate."""
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_security_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_inventory(
+                _inventory_host("AA:BB:CC:DD:EE:01", "new-laptop", first_found=4990.0),
+            ),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    alarm_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_alarm_active_binary_sensor"
+    )
+    assert alarm_state is not None
+    assert alarm_state.state == STATE_OFF
+    assert alarm_state.attributes[ATTR_ALARM_ACTIVE_COUNT] == 0
+    assert alarm_state.attributes[ATTR_ALARM_WEAK_PASSWORDS] is not None
+
+
+async def test_alarm_active_missing_branches_are_unknown(
+    hass: HomeAssistant,
+) -> None:
+    """Test absent security branches publish unknown rather than empty."""
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_inventory(
+                _inventory_host(
+                    "AA:BB:CC:DD:EE:01",
+                    "host",
+                    first_found=None,
+                    last_active=None,
+                ),
+            ),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    alarm_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_alarm_active_binary_sensor"
+    )
+    assert alarm_state is not None
+    assert alarm_state.attributes[ATTR_ALARM_WEAK_PASSWORDS] is None
+    assert alarm_state.attributes[ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT] is None
+    assert (
+        alarm_state.attributes[ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT_TIMESTAMP] is None
+    )
+    assert alarm_state.attributes[ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY] is None
+    assert alarm_state.attributes[ATTR_ALARM_BLOCKED_INBOUND_TODAY] is None
+    assert alarm_state.attributes[ATTR_ALARM_UPNP_MAPPINGS] is None
+
+    system_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_system_status_binary_sensor"
+    )
+    assert system_state is not None
+    # No host was ever active, so the windows are unknown rather than empty.
+    assert system_state.attributes[ATTR_SYSTEM_NEW_HOSTS_24H] is None
+    assert system_state.attributes[ATTR_SYSTEM_NEW_HOSTS_7D] is None
 
 
 def _switch_payload() -> dict[str, object]:

@@ -1030,6 +1030,51 @@ async def test_get_runtime_snapshot_normalizes_host_inventory() -> None:
 
 
 @pytest.mark.asyncio
+async def test_normalize_host_inventory_threads_first_found() -> None:
+    """Test firstFound threads into host runtimes with millisecond scaling.
+
+    Booleans, non-positive values and garbage read as absent rather than as
+    an epoch, so a discovery timestamp can never be invented.
+    """
+    async with ClientSession() as session:
+        client = FirewallaApiClient(
+            session=session,
+            host="192.168.200.1",
+            gid="gid-123",
+            eid="eid-123",
+            aid="aid-123",
+            symmetric_key=TEST_SYMMETRIC_KEY,
+            device_name="Home Assistant",
+        )
+        hosts = client._normalize_host_inventory(
+            {
+                "hosts": [
+                    {"mac": "AA:BB:CC:DD:EE:01", "firstFound": 1774285600},
+                    {"mac": "AA:BB:CC:DD:EE:02", "firstFound": 1774285600000},
+                    {"mac": "AA:BB:CC:DD:EE:03", "firstFound": "1774285600"},
+                    {"mac": "AA:BB:CC:DD:EE:04", "firstFound": True},
+                    {"mac": "AA:BB:CC:DD:EE:05", "firstFound": 0},
+                    {"mac": "AA:BB:CC:DD:EE:06", "firstFound": -5},
+                    {"mac": "AA:BB:CC:DD:EE:07", "firstFound": "garbage"},
+                    {"mac": "AA:BB:CC:DD:EE:08"},
+                ]
+            }
+        )
+
+    by_mac = {host.mac: host.first_found for host in hosts}
+    assert by_mac == {
+        "AA:BB:CC:DD:EE:01": 1774285600.0,
+        "AA:BB:CC:DD:EE:02": 1774285600.0,
+        "AA:BB:CC:DD:EE:03": 1774285600.0,
+        "AA:BB:CC:DD:EE:04": None,
+        "AA:BB:CC:DD:EE:05": None,
+        "AA:BB:CC:DD:EE:06": None,
+        "AA:BB:CC:DD:EE:07": None,
+        "AA:BB:CC:DD:EE:08": None,
+    }
+
+
+@pytest.mark.asyncio
 async def test_get_runtime_snapshot_reads_host_monitoring_policy() -> None:
     """Test host normalization reads the per-host Monitoring toggle.
 

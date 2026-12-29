@@ -370,6 +370,121 @@ def _sensitive_snapshot() -> FirewallaRuntimeSnapshot:
     )
 
 
+async def test_get_config_entry_diagnostics_omits_task_branches(
+    hass: HomeAssistant,
+) -> None:
+    """Test populated usage, plan, security and UPnP branches never leak.
+
+    The Task 6/7 init branches carry household labels (weak hosts, block
+    categories, regions, mapping endpoints, DoH resolvers, discovery
+    timestamps). They are omitted from diagnostics rather than redacted by
+    pattern, so recognizable synthetic sentinels must not survive anywhere
+    in the serialized payload.
+    """
+    sentinels = (
+        "SENTINEL-WEAK-HOST-7f3a",
+        "SENTINEL-CATEGORY-7f3a",
+        "SENTINEL-REGION-7f3a",
+        "SENTINEL-MAPPING-7f3a.example.net",
+        "SENTINEL-DOH-7f3a.example.net",
+        "SENTINEL-PLAN-7f3a",
+    )
+    entry = cast(
+        FirewallaConfigEntry,
+        SimpleNamespace(
+            domain=DOMAIN,
+            title="Firewalla",
+            data={CONF_LICENSE: "license-123"},
+            options={},
+            runtime_data=SimpleNamespace(
+                coordinator=SimpleNamespace(
+                    data=_sensitive_snapshot(),
+                    last_init_payload={
+                        "hosts": [],
+                        "monthlyDataUsageOnWans": {
+                            "SENTINEL-PLAN-7f3a": {
+                                "totalDownload": 10,
+                                "totalUpload": 5,
+                            }
+                        },
+                        "dataUsagePlan": {
+                            "wanConfs": {
+                                "wan-1": {
+                                    "enable": True,
+                                    "total": 100,
+                                    "date": 1,
+                                }
+                            }
+                        },
+                        "dohConfig": {
+                            "selectedServers": ["SENTINEL-DOH-7f3a.example.net"]
+                        },
+                        "weakPasswordScanResult": {
+                            "lastCompletedScanTs": 1774287000,
+                            "tasks": {
+                                "task-1": {
+                                    "state": "complete",
+                                    "ets": 100,
+                                    "results": [
+                                        {
+                                            "host": "SENTINEL-WEAK-HOST-7f3a",
+                                            "result": [{"user": "root"}],
+                                        }
+                                    ],
+                                }
+                            },
+                        },
+                        "recentBlockStatsAggr": [
+                            {
+                                "ts": 1774285600,
+                                "blockStats": [
+                                    {
+                                        "key": "SENTINEL-CATEGORY-7f3a",
+                                        "destCnt": 3,
+                                        "deviceCnt": 1,
+                                    }
+                                ],
+                            }
+                        ],
+                        "dailyInboundBlockStats": [
+                            {
+                                "ts": 1774285600,
+                                "countryCnt": 1,
+                                "records": [
+                                    {
+                                        "country": "SENTINEL-REGION-7f3a",
+                                        "cnt": 3,
+                                    }
+                                ],
+                            }
+                        ],
+                        "scan": {
+                            "upnp": [
+                                {
+                                    "enabled": True,
+                                    "protocol": "TCP",
+                                    "public": {"port": 8080},
+                                    "private": {
+                                        "host": "SENTINEL-MAPPING-7f3a.example.net",
+                                        "port": 80,
+                                    },
+                                    "description": "SENTINEL-MAPPING-7f3a",
+                                }
+                            ]
+                        },
+                    },
+                )
+            ),
+        ),
+    )
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+    serialized = json.dumps(diagnostics, default=str)
+
+    leaked = [value for value in sentinels if value in serialized]
+    assert leaked == [], f"identifying values published in diagnostics: {leaked}"
+
+
 async def test_get_config_entry_diagnostics_leaks_no_identifying_value(
     hass: HomeAssistant,
 ) -> None:

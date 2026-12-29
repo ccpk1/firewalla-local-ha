@@ -19,6 +19,10 @@ from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.firewalla_local.const import (
+    ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY,
+    ATTR_ALARM_BLOCKED_INBOUND_TODAY,
+    ATTR_ALARM_UPNP_MAPPINGS,
+    ATTR_ALARM_WEAK_PASSWORDS,
     ATTR_AP_PORTS,
     ATTR_DETAILS_TRUNCATED,
     ATTR_SYSTEM_AUTO_UPGRADE,
@@ -29,6 +33,8 @@ from custom_components.firewalla_local.const import (
     ATTR_SYSTEM_FAN_SPEED_RPM,
     ATTR_SYSTEM_FLOW_CONTROL,
     ATTR_SYSTEM_LLDP_ENABLED,
+    ATTR_SYSTEM_NEW_HOSTS_7D,
+    ATTR_SYSTEM_NEW_HOSTS_24H,
     ATTR_SYSTEM_PORTS,
     ATTR_SYSTEM_RELEASE_TYPE,
     ATTR_SYSTEM_REMOTE_SUPPORT,
@@ -66,7 +72,7 @@ from custom_components.firewalla_local.models import (
     FirewallaRuntimeSnapshot,
 )
 
-#: New Task 2/3 and Task 6 System Status additions shed as one atomic group,
+#: New Task 2/3 and Task 6/7 System Status additions shed as one atomic group,
 #: timestamp pairs never split.
 _SUPPRESSED_ADDITION_KEYS: Final = (
     ATTR_SYSTEM_STP_ENABLED,
@@ -86,6 +92,8 @@ _SUPPRESSED_ADDITION_KEYS: Final = (
     ATTR_SYSTEM_REMOTE_SUPPORT,
     ATTR_SYSTEM_RELEASE_TYPE,
     ATTR_SYSTEM_AUTO_UPGRADE,
+    ATTR_SYSTEM_NEW_HOSTS_24H,
+    ATTR_SYSTEM_NEW_HOSTS_7D,
 )
 
 
@@ -272,14 +280,17 @@ def _parity_payload(
     switch_topology: bool = False,
     wan_count: int = 0,
     with_settings: bool = False,
+    with_security: bool = False,
 ) -> dict[str, Any]:
     """Return a parity payload with an AP, a switch and one LAN.
 
     ``switch_live`` adds a switchInfo record with all live fields and one
     live port per configured port (first three up with speeds); the AP live
     surface and ``switch_topology`` uplink tree are opt-in the same way.
-    ``wan_count`` adds that many WANs with usage rows and data plans, and
-    ``with_settings`` adds the box-wide settings branches.
+    ``wan_count`` adds that many WANs with usage rows and data plans,
+    ``with_settings`` adds the box-wide settings branches, and
+    ``with_security`` adds over-cap security and UPnP lists (25 entries each
+    with 8 inbound regions) so the caps engage.
     """
     port_settings: dict[str, Any] = {}
     for port in range(1, switch_ports + 1):
@@ -394,6 +405,70 @@ def _parity_payload(
         result["remoteSupport"] = False
         result["releaseType"] = "beta"
         result["no_auto_upgrade"] = False
+    if with_security:
+        result["weakPasswordScanResult"] = {
+            "lastCompletedScanTs": 1774287000,
+            "tasks": {
+                "task-1": {
+                    "state": "complete",
+                    "ets": 100,
+                    "results": [
+                        {
+                            "host": f"weak-host-{index:02d}",
+                            "result": [{"user": "root"}],
+                        }
+                        for index in range(25)
+                    ],
+                }
+            },
+        }
+        result["recentBlockStatsAggr"] = [
+            {
+                "ts": 1774285600,
+                "blockStats": [
+                    {
+                        "key": f"cat-{index:02d}",
+                        "destCnt": 1000 - index,
+                        "deviceCnt": index,
+                    }
+                    for index in range(25)
+                ],
+            }
+        ]
+        result["dailyInboundBlockStats"] = [
+            {
+                "ts": 1774285600,
+                "countryCnt": 8,
+                "records": [
+                    {"country": country, "cnt": count}
+                    for country, count in (
+                        ("US", 80),
+                        ("DE", 70),
+                        ("FR", 60),
+                        ("JP", 50),
+                        ("BR", 40),
+                        ("NL", 30),
+                        ("SE", 20),
+                        ("NO", 10),
+                    )
+                ],
+            }
+        ]
+        result["scan"] = {
+            "upnp": [
+                {
+                    "enabled": True,
+                    "protocol": "TCP",
+                    "public": {"port": 8000 + index},
+                    "private": {
+                        "host": f"device-{index:02d}",
+                        "port": 80,
+                    },
+                    "description": f"Mapping {index:02d}",
+                }
+                for index in range(25)
+            ]
+        }
     if switch_live:
         speeds = {"1": 2500, "2": 1000, "3": 100}
         result["switchInfo"] = {
@@ -597,6 +672,49 @@ async def test_system_status_many_wans_with_plans_fit_unmarked(
         assert record["data_plan"]["used_percent"] == 15.0
     assert attributes["doh_servers"] == ["https://dns.example/dns-query"]
     assert attributes["safe_search"] == {"youtube": True}
+    assert measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
+    assert measure_bytes(_ha_envelope(entity_id, attributes)) < HA_STATE_BUDGET_BYTES
+
+
+async def test_alarm_active_capped_security_lists_fit_marked(
+    hass: HomeAssistant,
+) -> None:
+    """Test simultaneous capped security lists fit both budgets with a marker.
+
+    Counts stay full while the detail lists cap (20 weak hosts, mappings and
+    categories; 5 regions), and any engaged cap sets ``details_truncated``.
+    """
+    await _setup_parity_entry(hass, _parity_payload(with_security=True))
+
+    entity_id = "binary_sensor.firewalla_alarm_active"
+    attributes = _parity_state_attributes(hass, entity_id)
+
+    assert attributes[ATTR_DETAILS_TRUNCATED] is True
+    weak_passwords = attributes[ATTR_ALARM_WEAK_PASSWORDS]
+    assert weak_passwords["count"] == 25
+    assert weak_passwords["hosts_scanned"] == 25
+    assert weak_passwords["weak_hosts"] == [
+        f"weak-host-{index:02d}" for index in range(20)
+    ]
+    blocked = attributes[ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY]
+    assert blocked["count"] == 24700
+    assert blocked["host_count"] == 24
+    assert list(blocked["by_category"]) == [f"cat-{index:02d}" for index in range(20)]
+    inbound = attributes[ATTR_ALARM_BLOCKED_INBOUND_TODAY]
+    assert inbound["count"] == 360
+    assert inbound["region_count"] == 8
+    assert [region["region"] for region in inbound["top_regions"]] == [
+        "US",
+        "DE",
+        "FR",
+        "JP",
+        "BR",
+    ]
+    upnp = attributes[ATTR_ALARM_UPNP_MAPPINGS]
+    assert upnp["count"] == 25
+    assert len(upnp["mappings"]) == 20
+    assert upnp["mappings"][0]["public_port"] == 8000
+    assert upnp["mappings"][-1]["public_port"] == 8019
     assert measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
     assert measure_bytes(_ha_envelope(entity_id, attributes)) < HA_STATE_BUDGET_BYTES
 

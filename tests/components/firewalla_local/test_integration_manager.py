@@ -2453,3 +2453,336 @@ def test_get_system_settings_unusable_safe_search_is_unknown() -> None:
     assert settings.safe_search is None
     assert settings.doh_servers is None
     assert settings.auto_upgrade is None
+
+
+def _security_manager(payload: dict[str, object]) -> FirewallaIntegrationManager:
+    """Return a manager whose init payload carries security branches."""
+    manager = _build_manager(_talker_snapshot())
+    base = dict(manager.coordinator.last_init_payload)
+    base.update(payload)
+    manager.coordinator.last_init_payload = base
+    return manager
+
+
+def test_weak_password_selects_newest_complete_task() -> None:
+    """Test scan selection prefers end time, then start, then task ID."""
+    manager = _security_manager(
+        {
+            "weakPasswordScanResult": {
+                "lastCompletedScanTs": 1774287000000,
+                "tasks": {
+                    "task-1": {
+                        "state": "complete",
+                        "ets": 1000,
+                        "results": [
+                            {"host": "old-host", "result": [{"user": "root"}]},
+                        ],
+                    },
+                    "task-2": {"state": "running", "ets": 9999, "results": []},
+                    "task-3": {
+                        "state": "complete",
+                        "ts": 2000,
+                        "results": [
+                            {"host": "aa:bb:cc:dd:ee:01", "result": [{"u": "a"}]},
+                            {"host": "aa:bb:cc:dd:ee:02", "result": []},
+                            {"host": None, "result": [{"u": "b"}]},
+                            "not-a-mapping",
+                            {"host": "192.0.2.9", "result": [{"u": "c"}]},
+                        ],
+                    },
+                    "task-9": {
+                        "state": "complete",
+                        "ts": 2000,
+                        "results": [{"host": "tie-host", "result": [{"u": "d"}]}],
+                    },
+                },
+            }
+        }
+    )
+
+    summary = manager.get_weak_password_summary()
+
+    assert summary is not None
+    # task-9 wins the epoch tie on the higher task ID.
+    assert summary.count == 1
+    assert summary.hosts_scanned == 1
+    assert summary.weak_hosts == ("tie-host",)
+    assert manager.get_last_weak_password_scan_at() == 1774287000.0
+
+
+def test_weak_password_returns_none_without_complete_results() -> None:
+    """Test missing tasks, no completions or bad results read as unknown."""
+    assert _security_manager({}).get_weak_password_summary() is None
+    assert (
+        _security_manager({"weakPasswordScanResult": []}).get_weak_password_summary()
+        is None
+    )
+    assert (
+        _security_manager(
+            {"weakPasswordScanResult": {"tasks": {"t": {"state": "failed"}}}}
+        ).get_weak_password_summary()
+        is None
+    )
+    assert (
+        _security_manager(
+            {
+                "weakPasswordScanResult": {
+                    "tasks": {"t": {"state": "complete", "results": {}}}
+                }
+            }
+        ).get_weak_password_summary()
+        is None
+    )
+    assert _security_manager({}).get_last_weak_password_scan_at() is None
+    assert (
+        _security_manager(
+            {"weakPasswordScanResult": {"lastCompletedScanTs": "garbage"}}
+        ).get_last_weak_password_scan_at()
+        is None
+    )
+
+
+def test_blocked_destinations_merges_categories_in_newest_window() -> None:
+    """Test the newest window wins, categories merge and invalid rows skip."""
+    manager = _security_manager(
+        {
+            "recentBlockStatsAggr": [
+                {
+                    "ts": 1000,
+                    "blockStats": [{"key": "old", "destCnt": 999, "deviceCnt": 9}],
+                },
+                "not-a-mapping",
+                {"ts": "bad-ts", "blockStats": []},
+                {
+                    "ts": 2000,
+                    "blockStats": [
+                        {"key": "ads", "destCnt": 10, "deviceCnt": 2},
+                        {"key": "ads", "destCnt": 5, "deviceCnt": 4},
+                        {"key": "trackers", "destCnt": 7},
+                        {"destCnt": 3, "deviceCnt": 1},
+                        {"key": "bad", "destCnt": -1, "deviceCnt": 6},
+                        {"key": "fraction", "destCnt": 2.5, "deviceCnt": 1.5},
+                        "not-a-mapping",
+                    ],
+                },
+            ]
+        }
+    )
+
+    summary = manager.get_blocked_destinations_summary()
+
+    assert summary is not None
+    # Unkeyed rows feed the totals; keyless and invalid rows skip categories.
+    assert summary.count == 10 + 5 + 7 + 3
+    assert summary.host_count == 6
+    assert set(summary.by_category) == {"ads", "trackers", "bad", "fraction"}
+    assert summary.by_category["ads"].destinations == 15
+    assert summary.by_category["ads"].host_count == 4
+    assert summary.by_category["bad"].destinations == 0
+    assert summary.by_category["bad"].host_count == 6
+    assert summary.by_category["trackers"].destinations == 7
+    assert summary.by_category["trackers"].host_count is None
+    # Fractional counters read as absent, not truncated.
+    assert summary.by_category["fraction"].destinations == 0
+    assert summary.by_category["fraction"].host_count is None
+    assert summary.window_start == 2000.0
+
+
+def test_newest_epoch_entry_prefers_later_index_on_tie() -> None:
+    """Test equal timestamps resolve to the later list entry."""
+    manager = _security_manager({})
+
+    assert manager._select_newest_epoch_entry([]) is None
+    assert manager._select_newest_epoch_entry({}) is None
+    assert manager._select_newest_epoch_entry(
+        [
+            {"ts": 2000, "blockStats": [{"key": "old"}]},
+            "not-a-mapping",
+            {"ts": "bad", "blockStats": []},
+            {"ts": 2000, "blockStats": [{"key": "new"}]},
+        ]
+    ) == (2000.0, {"ts": 2000, "blockStats": [{"key": "new"}]})
+
+
+def test_blocked_destinations_empty_window_counts_zero() -> None:
+    """Test an empty newest window is a measured zero, not unknown."""
+    manager = _security_manager(
+        {"recentBlockStatsAggr": [{"ts": 3000, "blockStats": []}]}
+    )
+
+    summary = manager.get_blocked_destinations_summary()
+
+    assert summary is not None
+    assert summary.count == 0
+    assert summary.host_count == 0
+    assert summary.by_category == {}
+
+
+def test_blocked_destinations_none_without_valid_window() -> None:
+    """Test missing or malformed block branches read as unknown."""
+    assert _security_manager({}).get_blocked_destinations_summary() is None
+    assert (
+        _security_manager(
+            {"recentBlockStatsAggr": []}
+        ).get_blocked_destinations_summary()
+        is None
+    )
+    assert (
+        _security_manager(
+            {"recentBlockStatsAggr": [{"ts": 100, "blockStats": {}}]}
+        ).get_blocked_destinations_summary()
+        is None
+    )
+
+
+def test_blocked_inbound_orders_top_regions() -> None:
+    """Test regions group by country, sort by count then name, cap at five."""
+    records = [
+        {"country": "US", "cnt": 10},
+        {"country": "DE", "cnt": 10},
+        {"country": "FR", "cnt": 7},
+        {"country": "US", "cnt": 5},
+        {"country": "JP", "cnt": 3},
+        {"country": "BR", "cnt": 2},
+        {"country": "NL", "cnt": 1},
+        {"country": "XX", "cnt": 3.9},
+        {"country": "YY", "cnt": -2},
+        {"cnt": 4},
+        "not-a-mapping",
+    ]
+    manager = _security_manager(
+        {
+            "dailyInboundBlockStats": [
+                {"ts": 4000, "countryCnt": "garbage", "records": records}
+            ]
+        }
+    )
+
+    summary = manager.get_blocked_inbound_summary()
+
+    assert summary is not None
+    assert summary.count == 10 + 10 + 7 + 5 + 3 + 2 + 1 + 4
+    # Reported country count is used; garbage reads as unknown, not derived.
+    assert summary.region_count is None
+    # The manager returns every region sorted; the entity caps at five.
+    assert [(region.region, region.count) for region in summary.top_regions] == [
+        ("US", 15),
+        ("DE", 10),
+        ("FR", 7),
+        ("JP", 3),
+        ("BR", 2),
+        ("NL", 1),
+    ]
+    assert summary.window_start == 4000.0
+
+
+def test_upnp_reports_enabled_mappings_only() -> None:
+    """Test disabled entries skip while enabled ones keep partial fields."""
+    manager = _security_manager(
+        {
+            "scan": {
+                "upnp": [
+                    {
+                        "enabled": True,
+                        "protocol": "TCP",
+                        "public": {"port": 8080},
+                        "private": {"host": "cam-one", "ip": "192.0.2.9", "port": 80},
+                        "description": "camera",
+                    },
+                    {"enabled": False, "protocol": "UDP"},
+                    {"enabled": "false", "protocol": "TCP"},
+                    {
+                        "enabled": "1",
+                        "protocol": "UDP",
+                        "public": {"port": 9000.5},
+                        "private": {"ip": "192.0.2.10", "port": "53"},
+                    },
+                    "not-a-mapping",
+                ]
+            }
+        }
+    )
+
+    summary = manager.get_upnp_summary()
+
+    assert summary is not None
+    assert summary.count == 2
+    first, second = summary.mappings
+    assert first.protocol == "TCP"
+    assert first.public_port == 8080
+    # Host is preferred over the raw IP for the private endpoint.
+    assert first.private_ip == "cam-one"
+    assert first.private_port == 80
+    assert first.description == "camera"
+    assert second.protocol == "UDP"
+    assert second.public_port is None
+    assert second.private_ip == "192.0.2.10"
+    assert second.private_port == 53
+
+
+def test_upnp_none_without_scan_branch() -> None:
+    """Test absent or malformed UPnP branches read as unknown."""
+    assert _security_manager({}).get_upnp_summary() is None
+    assert _security_manager({"scan": []}).get_upnp_summary() is None
+    assert _security_manager({"scan": {"upnp": {}}}).get_upnp_summary() is None
+
+
+def test_select_new_hosts_orders_and_caps_labels() -> None:
+    """Test new-host windows count fully, order newest first and cap at 20."""
+    from custom_components.firewalla_local.utils.host_activity import select_new_hosts
+
+    def _host(
+        mac: str,
+        name: str,
+        first_found: float | None,
+        last_active: float | None = 5000.0,
+    ) -> FirewallaHostRuntime:
+        return FirewallaHostRuntime(
+            mac=mac,
+            host_name=name,
+            ip_address=None,
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=last_active,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+            first_found=first_found,
+        )
+
+    hosts = [
+        _host("AA:BB:CC:DD:EE:02", "bravo", 4900.0),
+        _host("AA:BB:CC:DD:EE:01", "Alpha", 4990.0),
+        _host("AA:BB:CC:DD:EE:03", "alpha", 4990.0),
+        _host("AA:BB:CC:DD:EE:04", "future", 6000.0),
+        _host("AA:BB:CC:DD:EE:05", "old", 100.0),
+        _host("AA:BB:CC:DD:EE:06", "missing", None),
+    ]
+
+    assert select_new_hosts(hosts, reference_at=None, window_seconds=86_400) is None
+
+    result = select_new_hosts(hosts, reference_at=5000.0, window_seconds=86_400)
+    assert result is not None
+    count, labels = result
+    # Future-skewed observations count and sort first; ties break case-folded.
+    assert count == 5
+    assert labels == ["future", "Alpha", "alpha", "bravo", "old"]
+
+    day_ago = select_new_hosts(hosts, reference_at=5000.0, window_seconds=100)
+    assert day_ago == (4, ["future", "Alpha", "alpha", "bravo"])
+
+    # A future-skewed observation still counts at a zero-second window.
+    assert select_new_hosts(hosts, reference_at=5000.0, window_seconds=0) == (
+        1,
+        ["future"],
+    )
+
+    many = [
+        _host(f"AA:BB:CC:DD:EE:{index:02d}", f"host-{index:02d}", 4999.0)
+        for index in range(25)
+    ]
+    capped = select_new_hosts(many, reference_at=5000.0, window_seconds=86_400)
+    assert capped is not None
+    assert capped[0] == 25
+    assert len(capped[1]) == 20

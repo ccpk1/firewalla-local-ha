@@ -644,6 +644,72 @@ class FirewallaWanDataPlan:
 
 
 @dataclass(slots=True, frozen=True)
+class FirewallaBlockedCategorySummary:
+    """One blocked-destination category with its host count."""
+
+    destinations: int
+    host_count: int | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaBlockedDestinationsSummary:
+    """Newest-window blocked-destination summary for Alarm Active."""
+
+    count: int | None = None
+    host_count: int | None = None
+    by_category: dict[str, FirewallaBlockedCategorySummary] = field(
+        default_factory=dict
+    )
+    window_start: float | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaInboundRegion:
+    """One inbound-block region with its blocked count."""
+
+    region: str
+    count: int
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaBlockedInboundSummary:
+    """Newest-window blocked-inbound summary for Alarm Active."""
+
+    count: int | None = None
+    region_count: int | None = None
+    top_regions: tuple[FirewallaInboundRegion, ...] = ()
+    window_start: float | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaUpnpMapping:
+    """One enabled UPnP mapping published on Alarm Active."""
+
+    protocol: str | None = None
+    public_port: int | None = None
+    private_ip: str | None = None
+    private_port: int | None = None
+    description: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaUpnpSummary:
+    """Enabled UPnP mapping summary for Alarm Active."""
+
+    count: int = 0
+    mappings: tuple[FirewallaUpnpMapping, ...] = ()
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaWeakPasswordSummary:
+    """Newest complete weak-password scan summary for Alarm Active."""
+
+    count: int = 0
+    hosts_scanned: int = 0
+    weak_hosts: tuple[str, ...] = ()
+
+
+@dataclass(slots=True, frozen=True)
 class FirewallaWanUsageSummary:
     """Compact WAN usage summary used by current appliance attributes."""
 
@@ -1061,6 +1127,10 @@ class FirewallaHostRuntime:
     # lasts until someone turns it off. None for a standalone VPN peer.
     emergency_access: bool | None = None
     emergency_access_until: int | None = None
+    # The box's `firstFound` epoch for this host, used by the new-host
+    # inventory windows. None when never reported (including VPN peers,
+    # which carry no discovery timestamp).
+    first_found: float | None = None
 
 
 @dataclass(slots=True, frozen=True)

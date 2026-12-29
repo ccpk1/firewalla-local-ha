@@ -17,15 +17,21 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from .const import (
     ATTR_ALARM_ACTIVE_COUNT,
     ATTR_ALARM_ARCHIVED_COUNT,
+    ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY,
+    ATTR_ALARM_BLOCKED_INBOUND_TODAY,
     ATTR_ALARM_CATEGORY_COUNTS,
     ATTR_ALARM_CATEGORY_COUNTS_COMPLETE,
     ATTR_ALARM_FIRED_AT,
     ATTR_ALARM_FIRED_AT_TIMESTAMP,
     ATTR_ALARM_HOST_NAME,
     ATTR_ALARM_ID,
+    ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT,
+    ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT_TIMESTAMP,
     ATTR_ALARM_MESSAGE,
     ATTR_ALARM_PENDING_COUNT,
     ATTR_ALARM_TYPE,
+    ATTR_ALARM_UPNP_MAPPINGS,
+    ATTR_ALARM_WEAK_PASSWORDS,
     ATTR_AP_ACTIVE_CONNECTIONS,
     ATTR_AP_BACKHAUL_STATE,
     ATTR_AP_BOOTED_AT,
@@ -148,6 +154,8 @@ from .const import (
     ATTR_SYSTEM_LLDP_ENABLED,
     ATTR_SYSTEM_MEMORY_FREE_MB,
     ATTR_SYSTEM_MEMORY_USAGE_PERCENT,
+    ATTR_SYSTEM_NEW_HOSTS_7D,
+    ATTR_SYSTEM_NEW_HOSTS_24H,
     ATTR_SYSTEM_PORTS,
     ATTR_SYSTEM_RELEASE_TYPE,
     ATTR_SYSTEM_REMOTE_SUPPORT,
@@ -202,6 +210,8 @@ from .const import (
     ATTR_WATCHED_DEVICE_WIFI_TX_RATE,
     ENTITY_SUFFIX_BINARY_SENSOR,
     MANUFACTURER,
+    NEW_HOSTS_7D_WINDOW_SECONDS,
+    NEW_HOSTS_24H_WINDOW_SECONDS,
     TRANS_KEY_ENTITY_BINARY_SENSOR_ALARM_ACTIVE,
     TRANS_KEY_ENTITY_BINARY_SENSOR_AP_HEALTH,
     TRANS_KEY_ENTITY_BINARY_SENSOR_AP_STATUS,
@@ -236,9 +246,11 @@ from .coordinator import (
 from .entity import FirewallaEntity
 from .helpers.attribute_budget import (
     DISPLAY_TEXT_BOUND_BYTES,
+    BudgetStep,
     FitCheck,
     apply_budget,
     bound_text,
+    cap_list,
     cap_vlan_lists,
     drop_gold_port_extensions,
     drop_trailing_records,
@@ -336,6 +348,53 @@ def _drop_wan_plan_additions(
     if not changed:
         return attributes
     return {**attributes, ATTR_SYSTEM_CURRENT_WAN_USAGE: stripped}
+
+
+def _shrink_alarm_detail_list(outer_key: str, inner_key: str) -> BudgetStep:
+    """Return a step keeping the largest fitting prefix of one detail list.
+
+    The detail lives at ``attributes[outer_key][inner_key]`` and is either a
+    list (mappings, host labels, regions) or a keyed map (categories). The
+    surviving entries keep their published order; only a trailing prefix is
+    ever shed, converging with a binary search instead of re-serializing per
+    dropped entry.
+    """
+
+    def _prefix(count: int, values: Any) -> Any:
+        """Return the first ``count`` detail entries in published order."""
+        if isinstance(values, dict):
+            return {key: values[key] for key in list(values)[:count]}
+        return values[:count]
+
+    def _step(attributes: dict[str, Any], fits: FitCheck) -> dict[str, Any]:
+        section = attributes.get(outer_key)
+        if not isinstance(section, dict):
+            return attributes
+        values = section.get(inner_key)
+        if not isinstance(values, (dict, list)) or not values:
+            return attributes
+        if fits(attributes):
+            return attributes
+        total = len(values)
+        lo, hi = 0, total
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            candidate = {
+                **attributes,
+                outer_key: {**section, inner_key: _prefix(mid, values)},
+            }
+            if fits(candidate):
+                lo = mid
+            else:
+                hi = mid - 1
+        if lo == total:
+            return attributes
+        return {
+            **attributes,
+            outer_key: {**section, inner_key: _prefix(lo, values)},
+        }
+
+    return _step
 
 
 class _TruncationTracker:
@@ -576,6 +635,12 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
             ),
             **self._build_controller_attributes(tracker),
             **self._build_system_settings_attributes(tracker),
+            ATTR_SYSTEM_NEW_HOSTS_24H: self._build_new_hosts_attribute(
+                tracker, NEW_HOSTS_24H_WINDOW_SECONDS
+            ),
+            ATTR_SYSTEM_NEW_HOSTS_7D: self._build_new_hosts_attribute(
+                tracker, NEW_HOSTS_7D_WINDOW_SECONDS
+            ),
         }
         # Shed in D9 order: Task 2/3 Gold extensions as a group first, then
         # WAN plan additions (pre-existing usage rows survive), then the new
@@ -607,6 +672,8 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
                     ATTR_SYSTEM_REMOTE_SUPPORT,
                     ATTR_SYSTEM_RELEASE_TYPE,
                     ATTR_SYSTEM_AUTO_UPGRADE,
+                    ATTR_SYSTEM_NEW_HOSTS_24H,
+                    ATTR_SYSTEM_NEW_HOSTS_7D,
                 ),
             ),
             marker_key=ATTR_DETAILS_TRUNCATED,
@@ -775,6 +842,20 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
                 continue
             bounded[bounded_engine] = enabled
         return bounded
+
+    def _build_new_hosts_attribute(
+        self, tracker: _TruncationTracker, window_seconds: int
+    ) -> dict[str, object] | None:
+        """Return the new-host window summary, or ``None`` when unknown."""
+        result = self.host_manager.new_hosts_in_window(window_seconds)
+        if result is None:
+            return None
+        count, labels = result
+        return {
+            "count": count,
+            "window_seconds": window_seconds,
+            "hosts": [tracker.bind(label) for label in labels],
+        }
 
     def _build_system_settings_attributes(
         self, tracker: _TruncationTracker
@@ -1640,7 +1721,9 @@ class FirewallaAlarmActiveBinarySensor(FirewallaEntity, BinarySensorEntity):
             key=lambda alarm: alarm.fired_at or 0,
             default=None,
         )
-        return {
+        tracker = _TruncationTracker()
+        last_scan_at = self.integration_manager.get_last_weak_password_scan_at()
+        attributes: dict[str, object] = {
             **self.build_state_attributes(TRANS_KEY_PURPOSE_ALARM_ACTIVITY),
             ATTR_ALARM_ACTIVE_COUNT: self.alarm_manager.active_count,
             ATTR_ALARM_ARCHIVED_COUNT: self.alarm_manager.archived_count,
@@ -1659,6 +1742,142 @@ class FirewallaAlarmActiveBinarySensor(FirewallaEntity, BinarySensorEntity):
                 latest_alarm.fired_at if latest_alarm else None
             ),
             ATTR_ALARM_ID: latest_alarm.alarm_id if latest_alarm else None,
+            ATTR_ALARM_WEAK_PASSWORDS: self._build_weak_passwords_attribute(tracker),
+            ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT: iso_instant(last_scan_at),
+            ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT_TIMESTAMP: last_scan_at,
+            ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY: (
+                self._build_blocked_destinations_attribute(tracker)
+            ),
+            ATTR_ALARM_BLOCKED_INBOUND_TODAY: self._build_blocked_inbound_attribute(
+                tracker
+            ),
+            ATTR_ALARM_UPNP_MAPPINGS: self._build_upnp_mappings_attribute(tracker),
+        }
+        # Shed in D9 order: trailing UPnP details, host labels, then
+        # category and region details. The pre-existing alarm counts and
+        # newest-alarm metadata are never shed; new summaries suppress as
+        # one atomic group (timestamp pairs never split) only when details
+        # alone cannot bring the dictionary under budget.
+        return apply_budget(
+            attributes,
+            (
+                _shrink_alarm_detail_list(ATTR_ALARM_UPNP_MAPPINGS, "mappings"),
+                _shrink_alarm_detail_list(ATTR_ALARM_WEAK_PASSWORDS, "weak_hosts"),
+                _shrink_alarm_detail_list(
+                    ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY, "by_category"
+                ),
+                _shrink_alarm_detail_list(
+                    ATTR_ALARM_BLOCKED_INBOUND_TODAY, "top_regions"
+                ),
+                suppress_keys(
+                    ATTR_ALARM_WEAK_PASSWORDS,
+                    ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT,
+                    ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT_TIMESTAMP,
+                    ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY,
+                    ATTR_ALARM_BLOCKED_INBOUND_TODAY,
+                    ATTR_ALARM_UPNP_MAPPINGS,
+                ),
+            ),
+            marker_key=ATTR_DETAILS_TRUNCATED,
+            force_truncated=tracker.truncated,
+        )
+
+    def _build_weak_passwords_attribute(
+        self, tracker: _TruncationTracker
+    ) -> dict[str, object] | None:
+        """Return the bounded weak-password summary, or ``None`` when unknown."""
+        summary = self.integration_manager.get_weak_password_summary()
+        if summary is None:
+            return None
+        weak_hosts, capped = cap_list(
+            [tracker.bind(label) for label in summary.weak_hosts],
+            20,
+        )
+        if capped:
+            tracker.skip()
+        return {
+            "count": summary.count,
+            "hosts_scanned": summary.hosts_scanned,
+            "weak_hosts": weak_hosts,
+        }
+
+    def _build_blocked_destinations_attribute(
+        self, tracker: _TruncationTracker
+    ) -> dict[str, object] | None:
+        """Return the bounded blocked-destination summary, or ``None``."""
+        summary = self.integration_manager.get_blocked_destinations_summary()
+        if summary is None:
+            return None
+        ordered = sorted(
+            summary.by_category.items(),
+            key=lambda item: (-item[1].destinations, item[0]),
+        )
+        if len(ordered) > 20:
+            tracker.skip()
+        by_category: dict[str, dict[str, int | None]] = {}
+        for category, detail in ordered[:20]:
+            bounded_category = tracker.bind(category)
+            if bounded_category is None or bounded_category in by_category:
+                tracker.skip()
+                continue
+            by_category[bounded_category] = {
+                "destinations": detail.destinations,
+                "host_count": detail.host_count,
+            }
+        return {
+            "count": summary.count,
+            "host_count": summary.host_count,
+            "by_category": by_category,
+            "window_start": iso_instant(summary.window_start),
+            "window_start_timestamp": summary.window_start,
+        }
+
+    def _build_blocked_inbound_attribute(
+        self, tracker: _TruncationTracker
+    ) -> dict[str, object] | None:
+        """Return the bounded blocked-inbound summary, or ``None``."""
+        summary = self.integration_manager.get_blocked_inbound_summary()
+        if summary is None:
+            return None
+        regions = summary.top_regions
+        if len(regions) > 5:
+            tracker.skip()
+        return {
+            "count": summary.count,
+            "region_count": summary.region_count,
+            "top_regions": [
+                {"region": tracker.bind(region.region), "count": region.count}
+                for region in regions[:5]
+            ],
+            "window_start": iso_instant(summary.window_start),
+            "window_start_timestamp": summary.window_start,
+        }
+
+    def _build_upnp_mappings_attribute(
+        self, tracker: _TruncationTracker
+    ) -> dict[str, object] | None:
+        """Return the bounded UPnP mapping summary, or ``None``."""
+        summary = self.integration_manager.get_upnp_summary()
+        if summary is None:
+            return None
+        mappings, capped = cap_list(
+            [
+                {
+                    "protocol": tracker.bind(mapping.protocol),
+                    "public_port": mapping.public_port,
+                    "private_ip": tracker.bind(mapping.private_ip),
+                    "private_port": mapping.private_port,
+                    "description": tracker.bind(mapping.description),
+                }
+                for mapping in summary.mappings
+            ],
+            20,
+        )
+        if capped:
+            tracker.skip()
+        return {
+            "count": summary.count,
+            "mappings": mappings,
         }
 
 

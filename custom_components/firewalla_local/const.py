@@ -564,6 +564,10 @@ DEFAULT_DEVICE_TRACKER_AWAY_WINDOW_MINUTES: Final = 15
 # than that is treated as disconnected rather than still active.
 DEFAULT_WATCHED_DEVICE_ONLINE_WINDOW_MINUTES: Final = 5
 
+#: Inventory windows for the System Status new-host summaries, in seconds.
+NEW_HOSTS_24H_WINDOW_SECONDS: Final = 86_400
+NEW_HOSTS_7D_WINDOW_SECONDS: Final = 604_800
+
 # LLM/MCP tool exposure. The summary tier registers one curated, non-identifying
 # report; read tools are the low-risk step up; control tools require an explicit
 # opt-in. "full" additionally exposes destructive operations (data-destroying or
@@ -619,6 +623,16 @@ ATTR_ALARM_MESSAGE: Final = "message"
 ATTR_ALARM_FIRED_AT: Final = "fired_at"
 ATTR_ALARM_FIRED_AT_TIMESTAMP: Final = "fired_at_timestamp"
 ATTR_ALARM_ID: Final = "alarm_id"
+ATTR_ALARM_WEAK_PASSWORDS: Final = "weak_passwords"
+ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT: Final = "last_weak_password_scan_at"
+ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT_TIMESTAMP: Final = (
+    "last_weak_password_scan_at_timestamp"
+)
+ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY: Final = "blocked_destinations_today"
+ATTR_ALARM_BLOCKED_INBOUND_TODAY: Final = "blocked_inbound_today"
+ATTR_ALARM_UPNP_MAPPINGS: Final = "upnp_mappings"
+ATTR_SYSTEM_NEW_HOSTS_24H: Final = "new_hosts_24h"
+ATTR_SYSTEM_NEW_HOSTS_7D: Final = "new_hosts_7d"
 RULE_ACTION_BLOCK: Final = "block"
 RULE_ACTION_DISTURB: Final = "disturb"
 RULE_ACTION_QOS: Final = "qos"
