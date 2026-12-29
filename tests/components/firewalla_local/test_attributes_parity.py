@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from typing import Any, Final
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -201,6 +202,134 @@ def _integration_attributes(state_attributes: Mapping[str, Any]) -> dict[Any, An
     }
 
 
+def _parity_payload(
+    *,
+    switch_ports: int = 0,
+    tagged_vlans: int = 3,
+    ap_live: bool = True,
+) -> dict[str, Any]:
+    """Return a parity payload with an AP, a switch and one LAN."""
+    port_settings: dict[str, Any] = {}
+    for port in range(1, switch_ports + 1):
+        port_settings[str(port)] = {
+            "pvid": 10 if port == 1 else 1,
+            "untagged": [10] if port == 1 else [],
+            "tagged": list(range(20, 20 + tagged_vlans)),
+            "app": {"lanUid": "lan-uuid-1"} if port == 1 else {},
+        }
+    assets: dict[str, Any] = {
+        "asset-ap-1": {
+            "model": "fwap-D",
+            "sysConfig": {"name": "Main Floor"},
+        },
+        "asset-sw-1": {
+            "model": "FWSW-B",
+            "sysConfig": {"name": "Core Switch"},
+            "ver": "0.6.35",
+            "ip": "192.0.2.2",
+            "switchSysConfig": {"portSettings": port_settings},
+        },
+    }
+    live: dict[str, Any] = {}
+    if ap_live:
+        live["asset-ap-1"] = {
+            "mac": "02:00:00:00:01:01",
+            "healthy": "Healthy",
+            "activeUplink": "eth1",
+            "lldp": {"entries": [{"port": "eth1", "chassis_id": "7C:10:C9:11:22:33"}]},
+            "eths": {
+                "eth0": {"connected": False, "linkState": "down"},
+                "eth1": {
+                    "connected": True,
+                    "linkState": "up",
+                    "linkSpeed": 2500,
+                    "txBytes": 1000,
+                    "rxBytes": 2000,
+                },
+            },
+            "ecmConnCount": 7,
+            "loadAvg": "0.10 0.20 0.30",
+            "freeOverlayfs": 0.42,
+            "imageLastUpdateTs": 1774285600000,
+            "lastConfigApplyTs": 1774285600,
+        }
+    return {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": assets,
+                "globalSysConfig": {
+                    "stp": {"enable": True, "protocol": "rstp"},
+                    "stormControl": False,
+                    "flowControl": True,
+                    "lldpd": {"enabled": True},
+                    "autoSteer": True,
+                    "autoOptimizeWifi": {"enabled": False},
+                    "useDfsChannels": True,
+                },
+            },
+            "interface": {
+                "vlan": {
+                    "bond0.10": {
+                        "meta": {
+                            "name": "Office LAN",
+                            "uuid": "lan-uuid-1",
+                            "type": "lan",
+                        },
+                        "intf": "bond0",
+                    }
+                }
+            },
+        },
+        "assets": live,
+    }
+
+
+async def _setup_parity_entry(hass: HomeAssistant, payload: dict[str, Any]) -> None:
+    """Set up the parity entry with one patched init payload."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data=_entry_data(),
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot(),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+
+def _parity_state_attributes(hass: HomeAssistant, entity_id: str) -> dict[Any, Any]:
+    """Return integration attributes for one parity entity."""
+    state = hass.states.get(entity_id)
+    assert state is not None
+    return _integration_attributes(dict(state.attributes))
+
+
+def _ha_envelope(entity_id: str, attributes: dict[Any, Any]) -> dict[str, Any]:
+    """Return the complete HA state dictionary the recorder sees."""
+    return {
+        "entity_id": entity_id,
+        "state": "on",
+        "attributes": {
+            **attributes,
+            "device_class": "connectivity",
+            "friendly_name": "Parity Entity",
+        },
+    }
+
+
 async def _system_status_attributes(hass: HomeAssistant) -> dict[Any, Any]:
     """Set up the entry and return the live System Status attributes."""
     entry = MockConfigEntry(
@@ -319,3 +448,80 @@ async def test_oversized_port_map_sheds_with_marker(
         },
     }
     assert measure_bytes(ha_state) < HA_STATE_BUDGET_BYTES
+
+
+async def test_ap_status_fits_both_budgets_unmarked(
+    hass: HomeAssistant,
+) -> None:
+    """Test the extended AP Status dictionary fits both budgets unmarked."""
+    await _setup_parity_entry(hass, _parity_payload(switch_ports=2))
+
+    entity_id = "binary_sensor.main_floor_ap_status"
+    attributes = _parity_state_attributes(hass, entity_id)
+
+    assert ATTR_DETAILS_TRUNCATED not in attributes
+    assert measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
+    assert measure_bytes(_ha_envelope(entity_id, attributes)) < HA_STATE_BUDGET_BYTES
+
+
+async def test_ap_and_system_status_serialize_deterministically(
+    hass: HomeAssistant,
+) -> None:
+    """Test repeated polls of the same AP content measure identically."""
+    await _setup_parity_entry(hass, _parity_payload(switch_ports=2))
+
+    first = _parity_state_attributes(hass, "binary_sensor.main_floor_ap_status")
+    second = _parity_state_attributes(hass, "binary_sensor.main_floor_ap_status")
+
+    assert first == second
+    assert measure_bytes(first) == measure_bytes(second)
+
+
+@pytest.mark.parametrize("switch_ports", [10, 48])
+async def test_switch_status_port_counts_fit_unmarked(
+    hass: HomeAssistant, switch_ports: int
+) -> None:
+    """Test 10-port and 48-port switch maps fit both budgets unmarked."""
+    await _setup_parity_entry(
+        hass, _parity_payload(switch_ports=switch_ports, tagged_vlans=3)
+    )
+
+    entity_id = "binary_sensor.core_switch_switch_status"
+    attributes = _parity_state_attributes(hass, entity_id)
+
+    assert ATTR_DETAILS_TRUNCATED not in attributes
+    assert len(attributes["ports"]) == switch_ports
+    assert attributes["ports"]["1"]["network"] == "Office LAN"
+    assert measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
+    assert measure_bytes(_ha_envelope(entity_id, attributes)) < HA_STATE_BUDGET_BYTES
+
+
+async def test_switch_status_large_vlan_lists_shed_with_marker(
+    hass: HomeAssistant,
+) -> None:
+    """Test oversized tagged VLAN lists trim to the mapping cap and mark."""
+    await _setup_parity_entry(hass, _parity_payload(switch_ports=4, tagged_vlans=3000))
+
+    entity_id = "binary_sensor.core_switch_switch_status"
+    attributes = _parity_state_attributes(hass, entity_id)
+
+    assert attributes[ATTR_DETAILS_TRUNCATED] is True
+    assert len(attributes["ports"]["1"]["tagged"]) == 20
+    assert set(attributes["ports"]) == {"1", "2", "3", "4"}
+    assert attributes["ports"]["1"]["network"] == "Office LAN"
+    assert measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
+    assert measure_bytes(_ha_envelope(entity_id, attributes)) < HA_STATE_BUDGET_BYTES
+
+
+async def test_switch_status_serializes_deterministically(
+    hass: HomeAssistant,
+) -> None:
+    """Test repeated polls of the same switch content measure identically."""
+    await _setup_parity_entry(hass, _parity_payload(switch_ports=10, tagged_vlans=3))
+
+    entity_id = "binary_sensor.core_switch_switch_status"
+    first = _parity_state_attributes(hass, entity_id)
+    second = _parity_state_attributes(hass, entity_id)
+
+    assert first == second
+    assert measure_bytes(first) == measure_bytes(second)

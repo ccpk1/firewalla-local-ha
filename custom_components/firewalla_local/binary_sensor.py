@@ -24,6 +24,7 @@ from .const import (
     ATTR_ALARM_MESSAGE,
     ATTR_ALARM_PENDING_COUNT,
     ATTR_ALARM_TYPE,
+    ATTR_AP_ACTIVE_CONNECTIONS,
     ATTR_AP_BACKHAUL_STATE,
     ATTR_AP_BOOTED_AT,
     ATTR_AP_BOOTED_AT_TIMESTAMP,
@@ -42,15 +43,24 @@ from .const import (
     ATTR_AP_DISABLE_ACL,
     ATTR_AP_FIRMWARE_VERSION,
     ATTR_AP_FREE_MEMORY_PERCENT,
+    ATTR_AP_FREE_STORAGE_PERCENT,
     ATTR_AP_HEALTHY,
     ATTR_AP_HEALTHY_SINCE_AT,
     ATTR_AP_HEALTHY_SINCE_AT_TIMESTAMP,
+    ATTR_AP_LAST_CONFIG_APPLIED_AT,
+    ATTR_AP_LAST_CONFIG_APPLIED_AT_TIMESTAMP,
+    ATTR_AP_LAST_FIRMWARE_UPDATE_AT,
+    ATTR_AP_LAST_FIRMWARE_UPDATE_AT_TIMESTAMP,
     ATTR_AP_LATENCY_MS,
     ATTR_AP_LED,
+    ATTR_AP_LOAD_1M,
+    ATTR_AP_LOAD_5M,
+    ATTR_AP_LOAD_15M,
     ATTR_AP_MESH_MODE,
     ATTR_AP_MODEL,
     ATTR_AP_NAME,
     ATTR_AP_PAUSE_WIFI,
+    ATTR_AP_PORTS,
     ATTR_AP_RADIO_TEMPERATURE_2G,
     ATTR_AP_RADIO_TEMPERATURE_5G,
     ATTR_AP_RADIO_TEMPERATURE_6G,
@@ -59,6 +69,7 @@ from .const import (
     ATTR_AP_TX_POWER_2G,
     ATTR_AP_TX_POWER_5G,
     ATTR_AP_TX_POWER_6G,
+    ATTR_AP_UPLINK_MAC,
     ATTR_AP_UPLINK_SPEED_MBPS,
     ATTR_AP_UPSTREAM_RSSI,
     ATTR_AP_UPSTREAM_RX_RATE,
@@ -95,6 +106,11 @@ from .const import (
     ATTR_SSID_TRANSMITTED_BYTES_6G,
     ATTR_SSID_VLAN_ID,
     ATTR_SSID_WPA3,
+    ATTR_SWITCH_FIRMWARE_VERSION,
+    ATTR_SWITCH_IP_ADDRESS,
+    ATTR_SWITCH_MODEL,
+    ATTR_SWITCH_NAME,
+    ATTR_SWITCH_PORTS,
     ATTR_SYSTEM_BLUETOOTH_MAC,
     ATTR_SYSTEM_BOOT_COMPLETE,
     ATTR_SYSTEM_BOOTED_AT,
@@ -108,15 +124,20 @@ from .const import (
     ATTR_SYSTEM_DISK_USAGE_PERCENT_BY_MOUNT,
     ATTR_SYSTEM_FAN_SPEED_RPM,
     ATTR_SYSTEM_FIRMWARE_RELEASE_TYPE,
+    ATTR_SYSTEM_FLOW_CONTROL,
     ATTR_SYSTEM_HOSTS_OFFLINE,
     ATTR_SYSTEM_HOSTS_ONLINE,
     ATTR_SYSTEM_HOSTS_TOTAL,
+    ATTR_SYSTEM_LLDP_ENABLED,
     ATTR_SYSTEM_MEMORY_FREE_MB,
     ATTR_SYSTEM_MEMORY_USAGE_PERCENT,
     ATTR_SYSTEM_PORTS,
     ATTR_SYSTEM_RUNTIME_DATA_UPDATED_AT,
     ATTR_SYSTEM_RUNTIME_DATA_UPDATED_AT_TIMESTAMP,
     ATTR_SYSTEM_SOFTWARE_VERSION,
+    ATTR_SYSTEM_STORM_CONTROL,
+    ATTR_SYSTEM_STP_ENABLED,
+    ATTR_SYSTEM_STP_PROTOCOL,
     ATTR_SYSTEM_TIMEZONE,
     ATTR_SYSTEM_UPTIME,
     ATTR_SYSTEM_UPTIME_SECONDS,
@@ -126,6 +147,9 @@ from .const import (
     ATTR_SYSTEM_WAN_IP,
     ATTR_SYSTEM_WAN_IPS,
     ATTR_SYSTEM_WAN_ROUTING,
+    ATTR_SYSTEM_WIFI_AUTO_OPTIMIZE,
+    ATTR_SYSTEM_WIFI_AUTO_STEER,
+    ATTR_SYSTEM_WIFI_DFS_CHANNELS,
     ATTR_WAN_FAILOVER_ACTIVE_WAN,
     ATTR_WAN_FAILOVER_MODE,
     ATTR_WAN_FAILOVER_PRIMARY,
@@ -163,6 +187,7 @@ from .const import (
     TRANS_KEY_ENTITY_BINARY_SENSOR_AP_STATUS,
     TRANS_KEY_ENTITY_BINARY_SENSOR_NETWORK,
     TRANS_KEY_ENTITY_BINARY_SENSOR_SSID,
+    TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_STATUS,
     TRANS_KEY_ENTITY_BINARY_SENSOR_SYSTEM_STATUS,
     TRANS_KEY_ENTITY_BINARY_SENSOR_WAN_FAILOVER,
     TRANS_KEY_ENTITY_BINARY_SENSOR_WATCHED_DEVICE,
@@ -171,6 +196,7 @@ from .const import (
     TRANS_KEY_PURPOSE_AP_STATUS,
     TRANS_KEY_PURPOSE_NETWORK,
     TRANS_KEY_PURPOSE_SSID,
+    TRANS_KEY_PURPOSE_SWITCH_STATUS,
     TRANS_KEY_PURPOSE_SYSTEM_BOOT_STATUS,
     TRANS_KEY_PURPOSE_WAN_FAILOVER,
     TRANS_KEY_PURPOSE_WATCHED_DEVICE_CONNECTIVITY,
@@ -186,7 +212,11 @@ from .coordinator import (
     get_enabled_ssid_entities,
 )
 from .entity import FirewallaEntity
-from .helpers.attribute_budget import apply_budget, drop_trailing_records
+from .helpers.attribute_budget import (
+    apply_budget,
+    cap_vlan_lists,
+    drop_trailing_records,
+)
 from .helpers.usage_report import serialize_usage_summary
 from .helpers.wan_publish import serialize_wan_health, serialize_wan_routing
 from .managers.wireless_manager import (
@@ -242,6 +272,9 @@ async def async_setup_entry(
     ap_entities: list[BinarySensorEntity] = []
     wireless_manager = entry.runtime_data.wireless_manager
     for ap in wireless_manager.get_access_points():
+        if wireless_manager.is_switch(ap.asset_id):
+            ap_entities.append(FirewallaSwitchStatusBinarySensor(entry, ap.asset_id))
+            continue
         ap_entities.append(FirewallaAccessPointStatusBinarySensor(entry, ap.asset_id))
         if wireless_manager.is_access_point(ap.asset_id):
             ap_entities.append(
@@ -379,6 +412,7 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
             ATTR_SYSTEM_TIMEZONE: (
                 system_status.timezone_name if system_status is not None else None
             ),
+            **self._build_controller_attributes(),
         }
         return apply_budget(
             attributes,
@@ -432,6 +466,36 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
         if not isinstance(raw_bt_mac, str) or not raw_bt_mac.strip():
             return None
         return raw_bt_mac.strip()
+
+    def _build_controller_attributes(self) -> dict[str, bool | str | None]:
+        """Return controller-wide switch and Wi-Fi flags from globalSysConfig."""
+        controller = self.wireless_manager.get_global_sys_config()
+        return {
+            ATTR_SYSTEM_STP_ENABLED: (
+                controller.stp_enabled if controller is not None else None
+            ),
+            ATTR_SYSTEM_STP_PROTOCOL: (
+                controller.stp_protocol if controller is not None else None
+            ),
+            ATTR_SYSTEM_STORM_CONTROL: (
+                controller.storm_control if controller is not None else None
+            ),
+            ATTR_SYSTEM_FLOW_CONTROL: (
+                controller.flow_control if controller is not None else None
+            ),
+            ATTR_SYSTEM_LLDP_ENABLED: (
+                controller.lldp_enabled if controller is not None else None
+            ),
+            ATTR_SYSTEM_WIFI_AUTO_STEER: (
+                controller.wifi_auto_steer if controller is not None else None
+            ),
+            ATTR_SYSTEM_WIFI_AUTO_OPTIMIZE: (
+                controller.wifi_auto_optimize if controller is not None else None
+            ),
+            ATTR_SYSTEM_WIFI_DFS_CHANNELS: (
+                controller.wifi_dfs_channels if controller is not None else None
+            ),
+        }
 
     def _build_wan_routing_attribute(self) -> dict[str, object] | None:
         """Return how the box distributes traffic across its WANs.
@@ -571,7 +635,13 @@ class FirewallaAccessPointStatusBinarySensor(_FirewallaAccessPointBinarySensor):
         """Return stable access-point status and live telemetry attributes."""
         ap_status = self._ap_status
         ap_live = self._ap_live
-        return {
+        last_firmware_update = (
+            ap_live.last_firmware_update if ap_live is not None else None
+        )
+        last_config_applied = (
+            ap_live.last_config_applied if ap_live is not None else None
+        )
+        attributes: dict[str, object] = {
             **self.build_state_attributes(TRANS_KEY_PURPOSE_AP_STATUS),
             ATTR_AP_NAME: (ap_status.name if ap_status is not None else None),
             ATTR_AP_MODEL: (ap_status.model if ap_status is not None else None),
@@ -679,7 +749,137 @@ class FirewallaAccessPointStatusBinarySensor(_FirewallaAccessPointBinarySensor):
                 if ap_status is not None and ap_status.upstream_tx_rate is not None
                 else None
             ),
+            ATTR_AP_UPLINK_MAC: (ap_live.uplink_mac if ap_live is not None else None),
+            ATTR_AP_ACTIVE_CONNECTIONS: (
+                ap_live.ecm_conn_count if ap_live is not None else None
+            ),
+            ATTR_AP_LOAD_1M: (ap_live.load_1m if ap_live is not None else None),
+            ATTR_AP_LOAD_5M: (ap_live.load_5m if ap_live is not None else None),
+            ATTR_AP_LOAD_15M: (ap_live.load_15m if ap_live is not None else None),
+            ATTR_AP_FREE_STORAGE_PERCENT: (
+                ap_live.free_storage_percent if ap_live is not None else None
+            ),
+            ATTR_AP_PORTS: self._build_ap_ports_attribute(ap_live),
+            ATTR_AP_LAST_FIRMWARE_UPDATE_AT: iso_instant(last_firmware_update),
+            ATTR_AP_LAST_FIRMWARE_UPDATE_AT_TIMESTAMP: (
+                last_firmware_update.timestamp()
+                if last_firmware_update is not None
+                else None
+            ),
+            ATTR_AP_LAST_CONFIG_APPLIED_AT: iso_instant(last_config_applied),
+            ATTR_AP_LAST_CONFIG_APPLIED_AT_TIMESTAMP: (
+                last_config_applied.timestamp()
+                if last_config_applied is not None
+                else None
+            ),
         }
+        return apply_budget(
+            attributes,
+            (drop_trailing_records(ATTR_AP_PORTS),),
+            marker_key=ATTR_DETAILS_TRUNCATED,
+        )
+
+    @staticmethod
+    def _build_ap_ports_attribute(
+        ap_live: FirewallaAccessPointLive | None,
+    ) -> dict[str, dict[str, str | int | None]]:
+        """Return the AP Ethernet port link/speed/counter map from eths."""
+        if ap_live is None:
+            return {}
+        ports: dict[str, dict[str, str | int | None]] = {}
+        for port_name, port in sorted(ap_live.ports.items()):
+            if port.connected is None:
+                link: str | None = None
+            else:
+                link = "up" if port.connected else "down"
+            ports[port_name] = {
+                "link": link,
+                "link_state": port.link_state,
+                "speed_mbps": port.link_speed_mbps,
+                "transmitted_bytes": port.tx_bytes,
+                "received_bytes": port.rx_bytes,
+            }
+        return ports
+
+
+class FirewallaSwitchStatusBinarySensor(_FirewallaAccessPointBinarySensor):
+    """Expose one Firewalla switch status binary sensor surface.
+
+    Reuses the existing entry-scoped ``ap_<asset_id>_system_status`` unique
+    ID: only the translated name, purpose and switch attributes change, so
+    user entity IDs, names and area assignments survive the relabel.
+    """
+
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_translation_key = TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_STATUS
+
+    def __init__(self, entry: FirewallaConfigEntry, asset_id: str) -> None:
+        """Initialize one switch status binary sensor."""
+        super().__init__(entry, asset_id)
+        self._attr_unique_id = self.integration_manager.build_entity_unique_id(
+            object_id=f"ap_{asset_id}_system_status",
+            suffix=ENTITY_SUFFIX_BINARY_SENSOR,
+        )
+
+    @property
+    def _switch(self) -> FirewallaAccessPoint | None:
+        """Return the current configured switch view for this sensor."""
+        return self.wireless_manager.get_access_point(self._asset_id)
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return whether switch configuration data is currently available."""
+        return self._switch is not None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        """Return stable switch configuration and VLAN port attributes."""
+        switch = self._switch
+        attributes: dict[str, object] = {
+            **self.build_state_attributes(TRANS_KEY_PURPOSE_SWITCH_STATUS),
+            ATTR_SWITCH_NAME: (switch.name if switch is not None else None),
+            ATTR_SWITCH_MODEL: (switch.model if switch is not None else None),
+            ATTR_SWITCH_FIRMWARE_VERSION: (
+                switch.firmware_version if switch is not None else None
+            ),
+            ATTR_SWITCH_IP_ADDRESS: (switch.ip_address if switch is not None else None),
+            ATTR_SWITCH_PORTS: self._build_switch_ports_attribute(switch),
+        }
+        return apply_budget(
+            attributes,
+            (
+                cap_vlan_lists(ATTR_SWITCH_PORTS),
+                drop_trailing_records(ATTR_SWITCH_PORTS),
+            ),
+            marker_key=ATTR_DETAILS_TRUNCATED,
+        )
+
+    def _build_switch_ports_attribute(
+        self, switch: FirewallaAccessPoint | None
+    ) -> dict[str, dict[str, str | int | list[int] | None]]:
+        """Return the switch port VLAN configuration map keyed by port.
+
+        Links and speeds stay unknown here: live switch telemetry arrives with
+        switch live data, so config-only records publish no link guess.
+        """
+        if switch is None:
+            return {}
+        network_names = self.integration_manager.get_network_names_by_uuid()
+        ports: dict[str, dict[str, str | int | list[int] | None]] = {}
+        for setting in switch.port_settings:
+            ports[str(setting.port)] = {
+                "link": None,
+                "speed_mbps": None,
+                "pvid": setting.pvid,
+                "untagged": list(setting.untagged),
+                "tagged": list(setting.tagged),
+                "network": (
+                    network_names.get(setting.lan_uid)
+                    if setting.lan_uid is not None
+                    else None
+                ),
+            }
+        return ports
 
 
 class FirewallaAccessPointHealthBinarySensor(_FirewallaAccessPointBinarySensor):

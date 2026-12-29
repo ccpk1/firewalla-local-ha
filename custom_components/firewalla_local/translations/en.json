@@ -292,6 +292,30 @@
           "timezone": {
             "name": "Timezone"
           },
+          "stp_enabled": {
+            "name": "Spanning tree enabled"
+          },
+          "stp_protocol": {
+            "name": "Spanning tree protocol"
+          },
+          "storm_control": {
+            "name": "Storm control"
+          },
+          "flow_control": {
+            "name": "Flow control"
+          },
+          "lldp_enabled": {
+            "name": "LLDP enabled"
+          },
+          "wifi_auto_steer": {
+            "name": "Wi-Fi auto steer"
+          },
+          "wifi_auto_optimize": {
+            "name": "Wi-Fi auto optimize"
+          },
+          "wifi_dfs_channels": {
+            "name": "Wi-Fi DFS channels"
+          },
           "hosts_online": {
             "name": "Hosts online"
           },
@@ -429,6 +453,39 @@
           "uplink_speed_mbps": {
             "name": "Uplink speed"
           },
+          "uplink_mac": {
+            "name": "Uplink MAC"
+          },
+          "active_connections": {
+            "name": "Active connections"
+          },
+          "load_1m": {
+            "name": "Load average (1 minute)"
+          },
+          "load_5m": {
+            "name": "Load average (5 minutes)"
+          },
+          "load_15m": {
+            "name": "Load average (15 minutes)"
+          },
+          "free_storage_percent": {
+            "name": "Free storage"
+          },
+          "ports": {
+            "name": "Ports"
+          },
+          "last_firmware_update_at": {
+            "name": "Last firmware update at"
+          },
+          "last_firmware_update_at_timestamp": {
+            "name": "Last firmware update at (epoch)"
+          },
+          "last_config_applied_at": {
+            "name": "Last config applied at"
+          },
+          "last_config_applied_at_timestamp": {
+            "name": "Last config applied at (epoch)"
+          },
           "booted_at": {
             "name": "Booted at"
           },
@@ -439,6 +496,38 @@
             "name": "Purpose",
             "state": {
               "purpose_ap_status": "Shows whether the Firewalla access point is available and exposes its status"
+            }
+          }
+        }
+      },
+      "switch_status": {
+        "name": "Switch Status",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "switch_name": {
+            "name": "Switch name"
+          },
+          "switch_model": {
+            "name": "Switch model"
+          },
+          "firmware_version": {
+            "name": "Firmware version"
+          },
+          "ip_address": {
+            "name": "IP address"
+          },
+          "ports": {
+            "name": "Ports"
+          },
+          "details_truncated": {
+            "name": "Details truncated"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_switch_status": "Shows whether the Firewalla switch is configured and exposes its status"
             }
           }
         }

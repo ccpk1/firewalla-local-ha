@@ -227,6 +227,8 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         self._network_usage_by_uuid: dict[str, FirewallaNetworkUsageSummary] = {}
         self._top_talkers_by_uuid: dict[str, tuple[FirewallaNetworkTopTalker, ...]] = {}
         self._internet_quality_samples: tuple[FirewallaInternetQualitySample, ...] = ()
+        self._network_names_by_uuid: dict[str, str] | None = None
+        self._network_names_cache_data: FirewallaRuntimeSnapshot | None = None
 
     def handle_refresh(self, snapshot: FirewallaRuntimeSnapshot) -> None:
         """Shape manager-owned appliance views from one refresh snapshot."""
@@ -292,6 +294,25 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         return tuple(
             self._with_usage(network) for network in self._collect_networks(payload)
         )
+
+    def get_network_names_by_uuid(self) -> Mapping[str, str]:
+        """Return a per-refresh mapping of network UUID to display name.
+
+        Built from the runtime payload rather than the Network entities, so
+        VLAN names resolve even when Network entities are disabled.
+        """
+        current_data = self.coordinator.data
+        if (
+            self._network_names_by_uuid is not None
+            and current_data is not None
+            and current_data is self._network_names_cache_data
+        ):
+            return self._network_names_by_uuid
+        names = {network.uuid: network.name for network in self.get_networks()}
+        if current_data is not None:
+            self._network_names_by_uuid = names
+            self._network_names_cache_data = current_data
+        return names
 
     def get_speed_tests(
         self,

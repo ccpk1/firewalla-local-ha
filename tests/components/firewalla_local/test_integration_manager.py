@@ -2221,3 +2221,29 @@ def test_system_status_prefers_runtime_fan_speed_then_payload() -> None:
         ).fan_speed_rpm
         is None
     )
+
+
+def test_get_network_names_by_uuid_resolves_display_names() -> None:
+    """Test LAN UUIDs resolve to display names without Network entities."""
+    manager = _build_manager(_talker_snapshot())
+    manager.coordinator.last_init_payload = {
+        "networkConfig": {
+            "interface": {
+                "vlan": {
+                    "bond0.10": {
+                        "meta": {
+                            "name": "Office LAN",
+                            "uuid": "lan-uuid-1",
+                            "type": "lan",
+                        },
+                        "intf": "bond0",
+                    }
+                }
+            }
+        }
+    }
+
+    names = manager.get_network_names_by_uuid()
+
+    assert names["lan-uuid-1"] == "Office LAN"
+    assert manager.get_network_names_by_uuid() is names
