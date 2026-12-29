@@ -14,8 +14,18 @@ from homeassistant.helpers.entity_registry import RegistryEntryDisabler
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.firewalla_local.const import (
+    ATTR_DETAILS_TRUNCATED,
+    ATTR_DEVICE_TRACKER_ACCESS_POINT,
+    ATTR_DEVICE_TRACKER_AP_MAC,
+    ATTR_DEVICE_TRACKER_BAND,
+    ATTR_DEVICE_TRACKER_BSSID,
+    ATTR_DEVICE_TRACKER_IS_WIRED,
+    ATTR_DEVICE_TRACKER_SSID,
+    ATTR_DEVICE_TRACKER_SWITCH_MAC,
+    ATTR_DEVICE_TRACKER_SWITCH_PORT,
     ATTR_INTEGRATION,
     ATTR_PURPOSE,
+    ATTR_SWITCH_NAME,
     ATTR_WATCHED_DEVICE_CONNECTION_TYPE,
     ATTR_WATCHED_DEVICE_HOST_GROUP,
     ATTR_WATCHED_DEVICE_IP_ADDRESS,
@@ -35,6 +45,7 @@ from custom_components.firewalla_local.const import (
     TRANS_KEY_PURPOSE_DEVICE_TRACKER_PRESENCE,
 )
 from custom_components.firewalla_local.device_tracker import FirewallaDeviceTracker
+from custom_components.firewalla_local.helpers.attribute_budget import measure_bytes
 from custom_components.firewalla_local.helpers.device_registry import (
     async_get_entry_device,
 )
@@ -867,3 +878,292 @@ async def test_mac_only_and_foreign_devices_survive_tracked_prune(
     assert router_device is not None
     assert tracked is not None
     assert tracked.via_device_id == router_device.id
+
+
+async def test_selected_tracker_wifi_and_wired_topology_attributes(
+    hass: HomeAssistant,
+) -> None:
+    """Picked trackers publish Wi-Fi or wired topology attributes with precedence."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={
+            CONF_DEVICE_TRACKERS: [
+                "AA:BB:CC:DD:EE:01",
+                "AA:BB:CC:DD:EE:02",
+                "AA:BB:CC:DD:EE:03",
+                "AA:BB:CC:DD:EE:04",
+            ],
+            CONF_DEVICE_TRACKER_AWAY_WINDOW: 15,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Living Room AP"},
+                    },
+                    "02:00:00:00:02:01": {
+                        "model": "fwsw-10",
+                        "sysConfig": {"name": "Core Switch"},
+                    },
+                    "02:00:00:00:02:02": {
+                        "model": "fwsw-10",
+                    },
+                }
+            }
+        },
+        "hosts": [
+            {
+                "mac": "AA:BB:CC:DD:EE:01",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "bssid": "02:00:00:00:01:0a",
+                    "ssid": "HomeWiFi",
+                    "band": "5g",
+                },
+            },
+            {
+                # staInfo pointing at a switch is not a Wi-Fi match.
+                "mac": "AA:BB:CC:DD:EE:04",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:02:01",
+                    "bssid": "02:00:00:00:02:0a",
+                    "ssid": "Ignored",
+                    "band": "5g",
+                },
+            },
+        ],
+        "switchTopology": {
+            "info": {
+                "tree": [
+                    {
+                        "type": "switch",
+                        "mac": "02:00:00:00:02:01",
+                        "name": "Core Switch",
+                        "children": [
+                            {
+                                # Both Wi-Fi and wired present: Wi-Fi wins.
+                                "type": "device",
+                                "mac": "AA:BB:CC:DD:EE:01",
+                                "connectionType": "wired",
+                                "parent_port": "3",
+                            },
+                            {
+                                "type": "device",
+                                "mac": "AA:BB:CC:DD:EE:02",
+                                "connectionType": "wired",
+                                "parent_port": "5",
+                            },
+                        ],
+                    },
+                    {
+                        "type": "switch",
+                        "mac": "02:00:00:00:02:02",
+                        "children": [
+                            {
+                                "type": "device",
+                                "mac": "AA:BB:CC:DD:EE:03",
+                                "connectionType": "wired",
+                            }
+                        ],
+                    },
+                ]
+            }
+        },
+    }
+
+    snapshot = _snapshot_with_hosts(
+        FirewallaHostRuntime(
+            mac="AA:BB:CC:DD:EE:01",
+            host_name="Phone",
+            ip_address="192.168.200.11",
+            group_name=None,
+            network_name=None,
+            connection_type="phone",
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="AA:BB:CC:DD:EE:02",
+            host_name="Desktop",
+            ip_address="192.168.200.12",
+            group_name=None,
+            network_name=None,
+            connection_type="desktop",
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="AA:BB:CC:DD:EE:03",
+            host_name="Printer",
+            ip_address="192.168.200.13",
+            group_name=None,
+            network_name=None,
+            connection_type="printer",
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="AA:BB:CC:DD:EE:04",
+            host_name="Unmatched",
+            ip_address="192.168.200.14",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+    )
+
+    with (
+        patch(
+            "custom_components.firewalla_local.managers.host_manager.dt_util.utcnow",
+            return_value=_PATCHED_NOW,
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    wifi_state = _device_tracker_state_for_unique_suffix(
+        hass, "_AA:BB:CC:DD:EE:01_device_tracker"
+    )
+    assert wifi_state.attributes[ATTR_DEVICE_TRACKER_AP_MAC] == "02:00:00:00:01:01"
+    assert wifi_state.attributes[ATTR_DEVICE_TRACKER_BSSID] == "02:00:00:00:01:0a"
+    assert wifi_state.attributes[ATTR_DEVICE_TRACKER_ACCESS_POINT] == "Living Room AP"
+    assert wifi_state.attributes[ATTR_DEVICE_TRACKER_SSID] == "HomeWiFi"
+    assert wifi_state.attributes[ATTR_DEVICE_TRACKER_BAND] == "5g"
+    assert wifi_state.attributes[ATTR_DEVICE_TRACKER_IS_WIRED] is False
+    assert ATTR_DEVICE_TRACKER_SWITCH_MAC not in wifi_state.attributes
+    assert measure_bytes(dict(wifi_state.attributes)) < 12288
+
+    wired_state = _device_tracker_state_for_unique_suffix(
+        hass, "_AA:BB:CC:DD:EE:02_device_tracker"
+    )
+    assert wired_state.attributes[ATTR_DEVICE_TRACKER_SWITCH_MAC] == "02:00:00:00:02:01"
+    assert wired_state.attributes[ATTR_SWITCH_NAME] == "Core Switch"
+    assert wired_state.attributes[ATTR_DEVICE_TRACKER_SWITCH_PORT] == 5
+    assert wired_state.attributes[ATTR_DEVICE_TRACKER_IS_WIRED] is True
+    assert ATTR_DEVICE_TRACKER_AP_MAC not in wired_state.attributes
+
+    wired_minimal = _device_tracker_state_for_unique_suffix(
+        hass, "_AA:BB:CC:DD:EE:03_device_tracker"
+    )
+    assert (
+        wired_minimal.attributes[ATTR_DEVICE_TRACKER_SWITCH_MAC] == "02:00:00:00:02:02"
+    )
+    assert ATTR_SWITCH_NAME not in wired_minimal.attributes
+    assert ATTR_DEVICE_TRACKER_SWITCH_PORT not in wired_minimal.attributes
+    assert wired_minimal.attributes[ATTR_DEVICE_TRACKER_IS_WIRED] is True
+
+    unmatched = _device_tracker_state_for_unique_suffix(
+        hass, "_AA:BB:CC:DD:EE:04_device_tracker"
+    )
+    assert ATTR_DEVICE_TRACKER_IS_WIRED not in unmatched.attributes
+    assert ATTR_DEVICE_TRACKER_AP_MAC not in unmatched.attributes
+    assert ATTR_DEVICE_TRACKER_SWITCH_MAC not in unmatched.attributes
+
+
+async def test_selected_tracker_bounds_overlong_topology_text(
+    hass: HomeAssistant,
+) -> None:
+    """Overlong AP/SSID display strings are bounded to 128 UTF-8 bytes."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={CONF_DEVICE_TRACKERS: ["AA:BB:CC:DD:EE:01"]},
+    )
+    entry.add_to_hass(hass)
+    long_ssid = "S" * 200
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {"assets": {"02:00:00:00:01:01": {"model": "fwap-D"}}}
+        },
+        "hosts": [
+            {
+                "mac": "AA:BB:CC:DD:EE:01",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "ssid": long_ssid,
+                    "band": "6g",
+                },
+            }
+        ],
+    }
+    snapshot = _snapshot_with_hosts(
+        FirewallaHostRuntime(
+            mac="AA:BB:CC:DD:EE:01",
+            host_name="Laptop",
+            ip_address="192.168.200.15",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        )
+    )
+    with (
+        patch(
+            "custom_components.firewalla_local.managers.host_manager.dt_util.utcnow",
+            return_value=_PATCHED_NOW,
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _device_tracker_state_for_unique_suffix(
+        hass, "_AA:BB:CC:DD:EE:01_device_tracker"
+    )
+    assert len(state.attributes[ATTR_DEVICE_TRACKER_SSID].encode("utf-8")) <= 128
+    assert state.attributes[ATTR_DETAILS_TRUNCATED] is True
+    assert measure_bytes(dict(state.attributes)) < 12288

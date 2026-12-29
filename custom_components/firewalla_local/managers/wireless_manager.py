@@ -116,6 +116,7 @@ _RAW_TX_BYTES_KEY: Final = "txBytes"
 _RAW_RX_BYTES_KEY: Final = "rxBytes"
 _RAW_RSSI_KEY: Final = "rssi"
 _RAW_SNR_KEY: Final = "snr"
+_RAW_BSSID_KEY: Final = "bssid"
 _RAW_TX_RATE_KEY: Final = "txRate"
 _RAW_RX_RATE_KEY: Final = "rxRate"
 _RAW_SWITCH_INFO_KEY: Final = "switchInfo"
@@ -523,7 +524,9 @@ class FirewallaStaConnection:
 
     mac: str
     ap_asset_id: str | None = None
+    ap_mac: str | None = None
     ap_name: str | None = None
+    bssid: str | None = None
     ssid: str | None = None
     band: str | None = None
     channel: int | None = None
@@ -926,6 +929,23 @@ class FirewallaWirelessManager(FirewallaBaseManager):
         if not normalized_mac:
             return None
         return self._sta_by_mac.get(normalized_mac)
+
+    def get_matched_sta_connection(self, mac: str) -> FirewallaStaConnection | None:
+        """Return the staInfo connection if it resolves to a configured AP."""
+        sta = self.get_sta_connection(mac)
+        if sta is None or sta.ap_asset_id is None:
+            return None
+        if self.is_switch(sta.ap_asset_id):
+            return None
+        return sta
+
+    def get_matched_wifi_sta_connections(self) -> tuple[FirewallaStaConnection, ...]:
+        """Return all staInfo connections that resolve to configured APs."""
+        return tuple(
+            sta
+            for sta in self._sta_connections
+            if sta.ap_asset_id is not None and not self.is_switch(sta.ap_asset_id)
+        )
 
     def get_ap_band_client_count(self, asset_id: str, band: str) -> int | None:
         """Return the staInfo client count for one AP and band."""
@@ -1715,6 +1735,16 @@ class FirewallaWirelessManager(FirewallaBaseManager):
                     _as_str(raw_sta.get(_RAW_ASSET_UID_KEY))
                 )
                 ap = self.get_access_point(ap_asset_id) if ap_asset_id else None
+                ap_mac: str | None = None
+                if ap_asset_id is not None:
+                    ap_mac = _format_valid_mac(ap_asset_id)
+                    if (
+                        ap_mac is None
+                        and (live := self.get_access_point_live(ap_asset_id))
+                        is not None
+                    ):
+                        ap_mac = _format_valid_mac(live.mac)
+                bssid = _format_valid_mac(raw_sta.get(_RAW_BSSID_KEY))
                 ssid = _as_str(raw_sta.get(_RAW_SSID_KEY))
                 band = _as_str(raw_sta.get(_RAW_BAND_KEY))
                 channel = _as_int(raw_sta.get(_RAW_CHANNEL_KEY))
@@ -1730,7 +1760,9 @@ class FirewallaWirelessManager(FirewallaBaseManager):
                 conn = FirewallaStaConnection(
                     mac=mac,
                     ap_asset_id=ap_asset_id,
+                    ap_mac=ap_mac,
                     ap_name=ap.name if ap is not None else None,
+                    bssid=bssid,
                     ssid=ssid,
                     band=band,
                     channel=channel,

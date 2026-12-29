@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from homeassistant.components.device_tracker import ScannerEntity  # type: ignore[attr-defined]
+from homeassistant.components.device_tracker import ScannerEntity  # type: ignore[attr-defined, unused-ignore]
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
@@ -11,8 +11,18 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
+    ATTR_DETAILS_TRUNCATED,
+    ATTR_DEVICE_TRACKER_ACCESS_POINT,
+    ATTR_DEVICE_TRACKER_AP_MAC,
     ATTR_DEVICE_TRACKER_AWAY_WINDOW_SECONDS,
+    ATTR_DEVICE_TRACKER_BAND,
+    ATTR_DEVICE_TRACKER_BSSID,
+    ATTR_DEVICE_TRACKER_IS_WIRED,
+    ATTR_DEVICE_TRACKER_SSID,
+    ATTR_DEVICE_TRACKER_SWITCH_MAC,
+    ATTR_DEVICE_TRACKER_SWITCH_PORT,
     ATTR_INTEGRATION,
+    ATTR_SWITCH_NAME,
     ATTR_WATCHED_DEVICE_CONNECTION_TYPE,
     ATTR_WATCHED_DEVICE_HOST_GROUP,
     ATTR_WATCHED_DEVICE_DNS_DOMAIN,
@@ -30,8 +40,9 @@ from .const import (
     TRANS_KEY_PURPOSE_DEVICE_TRACKER_PRESENCE,
 )
 from .coordinator import FirewallaConfigEntry, FirewallaDataUpdateCoordinator
+from .helpers.attribute_budget import bound_text
 from .helpers.device_registry import async_get_entry_device
-from .managers import FirewallaHostManager
+from .managers import FirewallaHostManager, FirewallaWirelessManager
 from .models import FirewallaHostRuntime
 from .utils.values import iso_instant
 
@@ -85,6 +96,11 @@ class FirewallaDeviceTracker(
     def host_manager(self) -> FirewallaHostManager:
         """Return the entry-scoped host manager."""
         return self._entry.runtime_data.host_manager
+
+    @property
+    def wireless_manager(self) -> FirewallaWirelessManager:
+        """Return the entry-scoped wireless manager."""
+        return self._entry.runtime_data.wireless_manager
 
     @property
     def unique_id(self) -> str:
@@ -175,7 +191,7 @@ class FirewallaDeviceTracker(
     def extra_state_attributes(self) -> dict[str, object]:
         """Return bounded device-tracker metadata attributes."""
         host = self._host
-        return {
+        attributes: dict[str, object] = {
             **self._build_state_attributes(TRANS_KEY_PURPOSE_DEVICE_TRACKER_PRESENCE),
             ATTR_WATCHED_DEVICE_IP_ADDRESS: (
                 host.ip_address if host is not None else None
@@ -217,3 +233,39 @@ class FirewallaDeviceTracker(
                 self.host_manager.device_tracker_away_window_seconds
             ),
         }
+        truncated = False
+        if (
+            sta := self.wireless_manager.get_matched_sta_connection(self._mac)
+        ) is not None:
+            ap_name = sta.ap_name
+            if ap_name is not None:
+                ap_name, was_truncated = bound_text(ap_name)
+                truncated = truncated or was_truncated
+            ssid = sta.ssid
+            if ssid is not None:
+                ssid, was_truncated = bound_text(ssid)
+                truncated = truncated or was_truncated
+            attributes[ATTR_DEVICE_TRACKER_AP_MAC] = sta.ap_mac
+            attributes[ATTR_DEVICE_TRACKER_BSSID] = sta.bssid
+            attributes[ATTR_DEVICE_TRACKER_ACCESS_POINT] = ap_name
+            attributes[ATTR_DEVICE_TRACKER_SSID] = ssid
+            attributes[ATTR_DEVICE_TRACKER_BAND] = sta.band
+            attributes[ATTR_DEVICE_TRACKER_IS_WIRED] = False
+        elif (
+            wired := self.wireless_manager.get_wired_attachment(self._mac)
+        ) is not None:
+            attributes[ATTR_DEVICE_TRACKER_SWITCH_MAC] = wired.switch_mac
+            if wired.switch_name is not None:
+                switch_name, was_truncated = bound_text(wired.switch_name)
+                truncated = truncated or was_truncated
+                attributes[ATTR_SWITCH_NAME] = switch_name
+            if wired.switch_port is not None:
+                switch_port: int | str = wired.switch_port
+                if isinstance(switch_port, str):
+                    switch_port, was_truncated = bound_text(switch_port)
+                    truncated = truncated or was_truncated
+                attributes[ATTR_DEVICE_TRACKER_SWITCH_PORT] = switch_port
+            attributes[ATTR_DEVICE_TRACKER_IS_WIRED] = True
+        if truncated:
+            attributes[ATTR_DETAILS_TRUNCATED] = True
+        return attributes

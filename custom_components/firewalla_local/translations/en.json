@@ -875,6 +875,36 @@
           },
           "host_device_type": {
             "name": "Device type"
+          },
+          "ap_mac": {
+            "name": "AP MAC"
+          },
+          "bssid": {
+            "name": "BSSID"
+          },
+          "access_point": {
+            "name": "Access point"
+          },
+          "ssid": {
+            "name": "SSID"
+          },
+          "band": {
+            "name": "Band"
+          },
+          "is_wired": {
+            "name": "Wired"
+          },
+          "switch_mac": {
+            "name": "Switch MAC"
+          },
+          "switch_name": {
+            "name": "Switch name"
+          },
+          "switch_port": {
+            "name": "Switch port"
+          },
+          "details_truncated": {
+            "name": "Details truncated"
           }
         }
       }
@@ -940,6 +970,36 @@
           },
           "host_device_type": {
             "name": "Device type"
+          },
+          "ap_mac": {
+            "name": "AP MAC"
+          },
+          "bssid": {
+            "name": "BSSID"
+          },
+          "access_point": {
+            "name": "Access point"
+          },
+          "ssid": {
+            "name": "SSID"
+          },
+          "band": {
+            "name": "Band"
+          },
+          "is_wired": {
+            "name": "Wired"
+          },
+          "switch_mac": {
+            "name": "Switch MAC"
+          },
+          "switch_name": {
+            "name": "Switch name"
+          },
+          "switch_port": {
+            "name": "Switch port"
+          },
+          "details_truncated": {
+            "name": "Details truncated"
           }
         }
       }
