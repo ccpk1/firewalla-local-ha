@@ -3487,11 +3487,11 @@ async def test_system_status_joins_wan_usage_with_data_plans(
         "download_bytes": 333,
         "upload_bytes": None,
         "total_bytes": 333,
-        "data_plan": None,
     }
+    assert "data_plan" not in usage["wan-dup-b"]
     # Zero usage still publishes totals; the plan-only row has null usage.
     assert usage["wan-zero"]["total_bytes"] == 0
-    assert usage["wan-zero"]["data_plan"] is None
+    assert "data_plan" not in usage["wan-zero"]
     assert usage["wan-plan-only"] == {
         "download_bytes": None,
         "upload_bytes": None,

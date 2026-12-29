@@ -148,6 +148,11 @@ _RAW_DAILY_INBOUND_BLOCK_STATS_KEY: Final = "dailyInboundBlockStats"
 _RAW_SCAN_KEY: Final = "scan"
 _RAW_UPNP_KEY: Final = "upnp"
 
+#: Cache-miss sentinel for refresh-scoped WAN derivations. It distinguishes
+#: "nothing cached yet" from a cached empty result, so even ``None`` and
+#: ``{}`` payloads cache cleanly and invalidate on a new payload identity.
+_UNSET: Final = object()
+
 #: Refresh-scoped security summaries: weak passwords, last scan instant,
 #: blocked destinations, blocked inbound and UPnP, in getter order.
 _SecuritySummaries = tuple[
@@ -283,6 +288,10 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         # unrelated object can never reuse an identity out from under us.
         self._available_wans: tuple[FirewallaWanInterface, ...] | None = None
         self._available_wans_payload: object = None
+        self._wan_name_index: dict[str, str] | None = None
+        self._wan_name_index_payload: object = _UNSET
+        self._wan_data_plans: tuple[FirewallaWanDataPlan, ...] | None = None
+        self._wan_data_plans_payload: object = _UNSET
         self._security_cache: _SecuritySummaries | None = None
         self._security_cache_payload: object = None
         self._security_cache_hosts: tuple[FirewallaHostRuntime, ...] | None = None
@@ -380,6 +389,24 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             self._network_names_by_uuid = names
             self._network_names_cache_data = current_data
         return names
+
+    def _build_wan_name_index(self) -> dict[str, str]:
+        """Build the WAN UUID-to-name index from the current inventory."""
+        return {wan.uuid: wan.name for wan in self.get_available_wans()}
+
+    def _get_wan_name_index(self) -> Mapping[str, str]:
+        """Return the refresh-scoped WAN UUID-to-name index, building it once.
+
+        The index keys on the init payload identity, so repeated entity reads
+        within one refresh share a single dict while a new payload rebuilds.
+        """
+        payload = self.coordinator.last_init_payload
+        if self._wan_name_index_payload is payload and self._wan_name_index is not None:
+            return self._wan_name_index
+        index = self._build_wan_name_index()
+        self._wan_name_index_payload = payload
+        self._wan_name_index = index
+        return index
 
     def get_speed_tests(
         self,
@@ -597,17 +624,24 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         *,
         wan_uuid: str | None = None,
     ) -> tuple[FirewallaWanDataPlan, ...]:
-        """Return enabled data plans with a positive total, by UUID join key."""
-        raw_plan = (self.coordinator.last_init_payload or {}).get(
-            _RAW_WAN_DATA_PLAN_KEY
-        )
-        return self._build_wan_data_plans(raw_plan, wan_uuid=wan_uuid)
+        """Return enabled data plans with a positive total, by UUID join key.
+
+        The full plan tuple builds once per init payload; a UUID filter
+        selects from the cached tuple without rebuilding it.
+        """
+        payload = self.coordinator.last_init_payload
+        if self._wan_data_plans_payload is not payload or self._wan_data_plans is None:
+            raw_plan = (payload or {}).get(_RAW_WAN_DATA_PLAN_KEY)
+            self._wan_data_plans = self._build_wan_data_plans(raw_plan)
+            self._wan_data_plans_payload = payload
+        plans = self._wan_data_plans
+        if wan_uuid is None:
+            return plans
+        return tuple(plan for plan in plans if plan.wan_uuid == wan_uuid)
 
     def _build_wan_data_plans(
         self,
         raw_plan: object,
-        *,
-        wan_uuid: str | None = None,
     ) -> tuple[FirewallaWanDataPlan, ...]:
         """Build normalized data plans from the raw ``dataUsagePlan`` branch."""
         if not isinstance(raw_plan, Mapping):
@@ -616,12 +650,10 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         if not isinstance(raw_confs, Mapping):
             return ()
 
-        wan_name_by_uuid = {wan.uuid: wan.name for wan in self.get_available_wans()}
+        wan_name_by_uuid = self._get_wan_name_index()
         plans: list[FirewallaWanDataPlan] = []
         for raw_plan_uuid, raw_conf in raw_confs.items():
             if not isinstance(raw_plan_uuid, str) or not raw_plan_uuid:
-                continue
-            if wan_uuid is not None and raw_plan_uuid != wan_uuid:
                 continue
             if not isinstance(raw_conf, Mapping):
                 continue
@@ -806,8 +838,8 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 continue
             if normalized_string(task.get("state")) != "complete":
                 continue
-            ets = normalized_epoch_seconds(task.get("ets"))
-            ts = normalized_epoch_seconds(task.get("ts"))
+            ets = self._representable_epoch_seconds(task.get("ets"))
+            ts = self._representable_epoch_seconds(task.get("ts"))
             sort_epoch = ets if ets is not None else (ts if ts is not None else 0.0)
             completed_tasks.append((sort_epoch, str(task_id), task))
         if not completed_tasks:
@@ -2239,7 +2271,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         if not isinstance(raw_usage, dict):
             return ()
 
-        wan_name_by_uuid = {wan.uuid: wan.name for wan in self.get_available_wans()}
+        wan_name_by_uuid = self._get_wan_name_index()
         summaries: list[FirewallaWanUsageSummary] = []
         for raw_wan_uuid, raw_period in raw_usage.items():
             if not isinstance(raw_wan_uuid, str) or not raw_wan_uuid:

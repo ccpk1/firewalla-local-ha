@@ -2972,26 +2972,43 @@ def test_wan_derived_index_builds_once_per_payload() -> None:
     """Repeated WAN reads share one inventory lookup until payload identity changes."""
     manager = _build_manager(_talker_snapshot())
     manager.coordinator.last_init_payload = {
+        "monthlyDataUsageOnWans": {
+            "wan-1": {"totalDownload": 100, "totalUpload": 50},
+        },
         "dataUsagePlan": {
             "wanConfs": {
                 "wan-1": {"enable": True, "total": 100, "date": 1},
             }
         },
     }
-    with patch.object(
-        manager, "_collect_networks", wraps=manager._collect_networks
-    ) as collect_spy:
+    with (
+        patch.object(
+            manager, "_collect_networks", wraps=manager._collect_networks
+        ) as collect_spy,
+        patch.object(
+            manager, "_build_wan_name_index", wraps=manager._build_wan_name_index
+        ) as index_spy,
+        patch.object(
+            manager, "_build_wan_data_plans", wraps=manager._build_wan_data_plans
+        ) as plans_spy,
+    ):
+        # Two consecutive System Status reads' worth of WAN derivations.
         manager.get_current_wan_usage_summaries()
         manager.get_wan_data_plans()
         manager.get_current_wan_usage_summaries()
         manager.get_wan_data_plans()
         assert collect_spy.call_count == 1
+        assert index_spy.call_count == 1
+        assert plans_spy.call_count == 1
 
         manager.coordinator.last_init_payload = dict(
             manager.coordinator.last_init_payload
         )
         manager.get_wan_data_plans()
+        manager.get_current_wan_usage_summaries()
         assert collect_spy.call_count == 2
+        assert index_spy.call_count == 2
+        assert plans_spy.call_count == 2
 
 
 def test_security_summaries_share_one_build_per_payload() -> None:

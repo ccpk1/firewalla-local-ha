@@ -816,7 +816,6 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
                 "total_bytes": _total_wan_bytes(
                     usage_summary.download_bytes, usage_summary.upload_bytes
                 ),
-                "data_plan": None,
             }
             usage_label_by_uuid[usage_summary.wan_uuid] = wan_name
 
@@ -847,7 +846,6 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
                     "download_bytes": None,
                     "upload_bytes": None,
                     "total_bytes": None,
-                    "data_plan": None,
                 }
             record = usage_by_wan_name[plan_label]
             record["data_plan"] = {

@@ -423,13 +423,11 @@ async def test_sensor_setup_exposes_system_status_and_wan_speed_test_entities(
             "download_bytes": 3072,
             "upload_bytes": 1280,
             "total_bytes": 4352,
-            "data_plan": None,
         },
         "WAN-TWO": {
             "download_bytes": 900,
             "upload_bytes": 450,
             "total_bytes": 1350,
-            "data_plan": None,
         },
     }
     assert system_state.attributes[ATTR_SYSTEM_CPU_USAGE_1M] == 42.1
@@ -715,13 +713,11 @@ async def test_sensor_setup_handles_missing_wan_speed_test_history(
             "download_bytes": 3072,
             "upload_bytes": 1280,
             "total_bytes": 4352,
-            "data_plan": None,
         },
         "WAN-TWO": {
             "download_bytes": 900,
             "upload_bytes": 450,
             "total_bytes": 1350,
-            "data_plan": None,
         },
     }
     assert system_state.attributes[ATTR_SYSTEM_CPU_USAGE_1M] == 22.5
