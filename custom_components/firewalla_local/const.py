@@ -544,10 +544,14 @@ CONF_WATCHED_DEVICES: Final = "watched_devices"
 CONF_WATCHED_USERS: Final = "watched_users"
 CONF_ENABLE_NETWORK_ENTITIES: Final = "enable_network_entities"
 CONF_ENABLE_SSID_ENTITIES: Final = "enable_ssid_entities"
+CONF_WIFI_CLIENT_TRACKERS: Final = "wifi_client_trackers"
+CONF_WIRED_CLIENT_TRACKERS: Final = "wired_client_trackers"
 CONF_LLM_TOOL_MODE: Final = "llm_tool_mode"
 
 DEFAULT_ENABLE_NETWORK_ENTITIES = True
 DEFAULT_ENABLE_SSID_ENTITIES = True
+DEFAULT_WIFI_CLIENT_TRACKERS: Final = False
+DEFAULT_WIRED_CLIENT_TRACKERS: Final = False
 
 APP_API_BASE: Final = "https://firewalla.encipher.io/app/api/v2"
 APP_GROUP_ENDPOINT_CANDIDATES: Final = (
@@ -919,6 +923,7 @@ TRANS_KEY_ENTITY_BINARY_SENSOR_SSID: Final = "ssid"
 TRANS_KEY_ENTITY_BINARY_SENSOR_ALARM_ACTIVE: Final = "alarm_active"
 TRANS_KEY_ENTITY_BINARY_SENSOR_WAN_FAILOVER: Final = "wan_failover"
 TRANS_KEY_ENTITY_DEVICE_TRACKER_PRESENCE: Final = "presence"
+TRANS_KEY_ENTITY_DEVICE_TRACKER_AUTO_PRESENCE: Final = "auto_presence"
 TRANS_KEY_ENTITY_SENSOR_WAN_SPEED_TEST_DOWNLOAD: Final = "wan_speed_test_download"
 TRANS_KEY_ENTITY_SENSOR_WAN_SPEED_TEST_LATENCY: Final = "wan_speed_test_latency"
 TRANS_KEY_ENTITY_SENSOR_WAN_SPEED_TEST_UPLOAD: Final = "wan_speed_test_upload"

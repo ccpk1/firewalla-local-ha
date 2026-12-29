@@ -2944,7 +2944,9 @@ async def test_coordinator_reconcile_failure_warns_once_then_recovers(
     ]
     assert len(streak) == 2
     assert streak[0].levelno == logging.WARNING
-    assert streak[0].exc_info is not None
+    assert streak[0].exc_info is None
+    assert "RuntimeError" in streak[0].message
+    assert "registry boom" not in streak[0].message
     assert streak[1].levelno == logging.DEBUG
     assert streak[1].exc_info is None
     for record in streak:

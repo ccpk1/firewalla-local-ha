@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 
+from homeassistant.helpers import device_registry as dr
 from homeassistant.util import dt as dt_util
 
 from ..api import FirewallaApiClient
@@ -52,6 +53,9 @@ class FirewallaHostManager(FirewallaBaseManager):
         )
         self._configured_device_tracker_macs = self._get_configured_device_tracker_macs(
             entry.options
+        )
+        self._picked_device_tracker_macs = frozenset(
+            dr.format_mac(mac) for mac in self._configured_device_tracker_macs
         )
 
     @staticmethod
@@ -262,6 +266,10 @@ class FirewallaHostManager(FirewallaBaseManager):
     def configured_device_tracker_macs(self) -> tuple[str, ...]:
         """Return the device-tracker MACs configured when this manager loaded."""
         return self._configured_device_tracker_macs
+
+    def is_picked_device_tracker(self, mac: str) -> bool:
+        """Return whether one MAC is explicitly selected as a device tracker."""
+        return dr.format_mac(mac) in self._picked_device_tracker_macs
 
     def get_hosts(self) -> tuple[FirewallaHostRuntime, ...]:
         """Return the normalized host inventory from the latest snapshot."""

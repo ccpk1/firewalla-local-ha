@@ -50,6 +50,8 @@ from custom_components.firewalla_local.const import (
     CONF_WATCHED_DEVICE_ONLINE_WINDOW,
     CONF_WATCHED_DEVICES,
     CONF_WATCHED_USERS,
+    CONF_WIFI_CLIENT_TRACKERS,
+    CONF_WIRED_CLIENT_TRACKERS,
     DEFAULT_DEVICE_TRACKER_AWAY_WINDOW_MINUTES,
     DEFAULT_ENABLE_NETWORK_ENTITIES,
     DEFAULT_ENABLE_SSID_ENTITIES,
@@ -57,6 +59,8 @@ from custom_components.firewalla_local.const import (
     DEFAULT_LLM_TOOL_MODE,
     DEFAULT_UPDATE_INTERVAL_MINUTES,
     DEFAULT_WATCHED_DEVICE_ONLINE_WINDOW_MINUTES,
+    DEFAULT_WIFI_CLIENT_TRACKERS,
+    DEFAULT_WIRED_CLIENT_TRACKERS,
     DOMAIN,
     MAX_UPDATE_INTERVAL_MINUTES,
     MIN_DEVICE_TRACKER_AWAY_WINDOW_MINUTES,
@@ -102,6 +106,8 @@ def _expected_options(overrides: dict[str, object] | None = None) -> dict[str, o
         CONF_WATCHED_USERS: [],
         CONF_ENABLE_NETWORK_ENTITIES: DEFAULT_ENABLE_NETWORK_ENTITIES,
         CONF_ENABLE_SSID_ENTITIES: DEFAULT_ENABLE_SSID_ENTITIES,
+        CONF_WIFI_CLIENT_TRACKERS: DEFAULT_WIFI_CLIENT_TRACKERS,
+        CONF_WIRED_CLIENT_TRACKERS: DEFAULT_WIRED_CLIENT_TRACKERS,
         CONF_LLM_TOOL_MODE: DEFAULT_LLM_TOOL_MODE,
     }
     if overrides:
@@ -2721,3 +2727,172 @@ async def test_options_flow_uses_manager_candidate_logic_for_rule_choices(hass) 
             "for KADEN's Devices (KADEN) (enabled)"
         ),
     }
+
+
+@pytest.mark.parametrize(
+    ("wifi_enabled", "wired_enabled"),
+    [(False, False), (True, False), (False, True), (True, True)],
+)
+async def test_system_settings_auto_tracker_options_combinations_and_cancel(
+    hass: HomeAssistant, wifi_enabled: bool, wired_enabled: bool
+) -> None:
+    """All 4 auto-tracker option combinations save, default False, and honor cancel."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (fire.walla)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "fire.walla",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input={"next_step_id": "general_options"}
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input={"next_step_id": "system_settings"}
+    )
+    assert result["type"] is FlowResultType.FORM
+    schema = result["data_schema"].schema
+    # Both auto-tracker flags default to False when absent.
+    wifi_key = next(k for k in schema if k == CONF_WIFI_CLIENT_TRACKERS)
+    wired_key = next(k for k in schema if k == CONF_WIRED_CLIENT_TRACKERS)
+    assert wifi_key.default() is False
+    assert wired_key.default() is False
+
+    # Cancel (return_to_main_menu=True) does not persist changes.
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_WATCHED_DEVICE_ONLINE_WINDOW: 5,
+            CONF_DEVICE_TRACKER_AWAY_WINDOW: 15,
+            CONF_UPDATE_INTERVAL: 3,
+            CONF_ENABLE_NETWORK_ENTITIES: True,
+            CONF_ENABLE_SSID_ENTITIES: True,
+            CONF_WIFI_CLIENT_TRACKERS: True,
+            CONF_WIRED_CLIENT_TRACKERS: True,
+            _OPTION_RETURN_TO_MAIN_MENU: True,
+        },
+    )
+    assert result["type"] is FlowResultType.MENU
+    assert entry.options == {}
+
+    # Save the parametrized combination.
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input={"next_step_id": "general_options"}
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input={"next_step_id": "system_settings"}
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        user_input={
+            CONF_WATCHED_DEVICE_ONLINE_WINDOW: 5,
+            CONF_DEVICE_TRACKER_AWAY_WINDOW: 15,
+            CONF_UPDATE_INTERVAL: 3,
+            CONF_ENABLE_NETWORK_ENTITIES: True,
+            CONF_ENABLE_SSID_ENTITIES: True,
+            CONF_WIFI_CLIENT_TRACKERS: wifi_enabled,
+            CONF_WIRED_CLIENT_TRACKERS: wired_enabled,
+        },
+    )
+    assert result["type"] is FlowResultType.MENU
+    assert entry.options == _expected_options(
+        {
+            CONF_WIFI_CLIENT_TRACKERS: wifi_enabled,
+            CONF_WIRED_CLIENT_TRACKERS: wired_enabled,
+        }
+    )
+
+
+async def test_auto_tracker_option_reload_vs_update_interval_reload_free(
+    hass: HomeAssistant,
+) -> None:
+    """Toggling auto-tracker options reloads; update-interval-only edits do not."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value={"policyRules": []}),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=FirewallaRuntimeSnapshot(
+                appliance_identity=FirewallaApplianceIdentityInput(
+                    host="192.168.200.1",
+                    group_name="Firewalla",
+                    device_name=None,
+                    model="gold",
+                    serial_number="serial-123",
+                    software_version="1.0.0",
+                ),
+                appliance_runtime=FirewallaApplianceRuntimeInput(),
+                policy_rules=(),
+                exception_rule_count=0,
+                hosts=(
+                    FirewallaHostRuntime(
+                        mac="AA:BB:CC:DD:EE:00",
+                        host_name="Firewalla",
+                        ip_address="192.168.200.1",
+                        group_name=None,
+                        network_name=None,
+                        connection_type=None,
+                        last_active=None,
+                        download_bytes=None,
+                        upload_bytes=None,
+                        stale=False,
+                    ),
+                ),
+            ),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        with patch.object(
+            hass.config_entries, "async_reload", wraps=hass.config_entries.async_reload
+        ) as reload_spy:
+            hass.config_entries.async_update_entry(
+                entry, options={CONF_UPDATE_INTERVAL: 5}
+            )
+            await hass.async_block_till_done()
+            assert reload_spy.call_count == 0
+
+            hass.config_entries.async_update_entry(
+                entry, options={CONF_WIFI_CLIENT_TRACKERS: True}
+            )
+            await hass.async_block_till_done()
+            assert reload_spy.call_count == 1
+
+            hass.config_entries.async_update_entry(
+                entry,
+                options={
+                    CONF_WIFI_CLIENT_TRACKERS: True,
+                    CONF_WIRED_CLIENT_TRACKERS: True,
+                },
+            )
+            await hass.async_block_till_done()
+            assert reload_spy.call_count == 2

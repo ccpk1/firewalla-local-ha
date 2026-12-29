@@ -7,11 +7,17 @@ from unittest.mock import AsyncMock, patch
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_HOME, STATE_NOT_HOME, STATE_UNAVAILABLE
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.entity_registry import RegistryEntryDisabler
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from homeassistant.helpers.entity_registry import (
+    RegistryEntryDisabler,
+    RegistryEntryHider,
+)
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    mock_restore_cache_with_extra_data,
+)
 
 from custom_components.firewalla_local.const import (
     ATTR_DETAILS_TRUNCATED,
@@ -40,6 +46,8 @@ from custom_components.firewalla_local.const import (
     CONF_HOST,
     CONF_LICENSE,
     CONF_SYMMETRIC_KEY,
+    CONF_WIFI_CLIENT_TRACKERS,
+    CONF_WIRED_CLIENT_TRACKERS,
     DOMAIN,
     MANUFACTURER,
     TRANS_KEY_PURPOSE_DEVICE_TRACKER_PRESENCE,
@@ -1167,3 +1175,463 @@ async def test_selected_tracker_bounds_overlong_topology_text(
     assert len(state.attributes[ATTR_DEVICE_TRACKER_SSID].encode("utf-8")) <= 128
     assert state.attributes[ATTR_DETAILS_TRUNCATED] is True
     assert measure_bytes(dict(state.attributes)) < 12288
+
+
+async def test_auto_trackers_wifi_and_wired_lifecycle_restore_and_d17(
+    hass: HomeAssistant,
+) -> None:
+    """Auto trackers honor defaults, hidden state, restore, D17, and orphan cleanup."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={
+            CONF_WIFI_CLIENT_TRACKERS: True,
+            CONF_WIRED_CLIENT_TRACKERS: True,
+            CONF_DEVICE_TRACKER_AWAY_WINDOW: 15,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    # Pre-seed restore data:
+    # - 02:00:00:00:11:01 (wired auto): explicit is_wired_auto=True
+    # - 02:00:00:00:11:02 (wired auto): explicit False beats last is_wired=True
+    # - 02:00:00:00:11:03 (wired auto): missing extra data, legacy fallback
+    entity_registry = er.async_get(hass)
+    for idx, mac in enumerate(
+        ("02:00:00:00:11:01", "02:00:00:00:11:02", "02:00:00:00:11:03"), start=1
+    ):
+        entity_registry.async_get_or_create(
+            "device_tracker",
+            DOMAIN,
+            f"{entry.entry_id}_{mac}_device_tracker",
+            config_entry=entry,
+            suggested_object_id=f"restored_wired_{idx}",
+        )
+    mock_restore_cache_with_extra_data(
+        hass,
+        [
+            (
+                State(
+                    "device_tracker.restored_wired_1",
+                    STATE_HOME,
+                    {ATTR_DEVICE_TRACKER_IS_WIRED: False},
+                ),
+                {"is_wired_auto": True},
+            ),
+            (
+                State(
+                    "device_tracker.restored_wired_2",
+                    STATE_HOME,
+                    {ATTR_DEVICE_TRACKER_IS_WIRED: True},
+                ),
+                {"is_wired_auto": False},
+            ),
+            (
+                State(
+                    "device_tracker.restored_wired_3",
+                    STATE_HOME,
+                    {ATTR_DEVICE_TRACKER_IS_WIRED: True},
+                ),
+                None,
+            ),
+        ],
+    )
+
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Living Room AP"},
+                    },
+                    "02:00:00:00:02:01": {
+                        "model": "fwsw-10",
+                        "sysConfig": {"name": "Core Switch"},
+                    },
+                }
+            }
+        },
+        "hosts": [
+            {
+                # Alternate MAC spelling (lowercase with dashes), matched Wi-Fi.
+                "mac": "02-00-00-00-10-01",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:01:01",
+                    "bssid": "02:00:00:00:01:0a",
+                    "ssid": "HomeWiFi",
+                    "band": "5g",
+                },
+            },
+            {
+                # Unknown AP assetUID -> not matched as Wi-Fi auto tracker.
+                "mac": "02:00:00:00:10:99",
+                "staInfo": {
+                    "assetUID": "02:00:00:00:99:99",
+                    "ssid": "UnknownAP",
+                },
+            },
+        ],
+        "switchTopology": {
+            "info": {
+                "tree": [
+                    {
+                        "type": "switch",
+                        "mac": "02:00:00:00:02:01",
+                        "name": "Core Switch",
+                        "children": [
+                            {
+                                "type": "device",
+                                "mac": "02:00:00:00:11:04",
+                                "connectionType": "wired",
+                                "parent_port": "4",
+                            },
+                            {
+                                "type": "switch",
+                                "mac": "02:00:00:00:02:02",
+                                "child_port": "1",
+                                "parent_port": "2",
+                                "children": [
+                                    {
+                                        # Nested switch child; uplink port excluded.
+                                        "type": "device",
+                                        "mac": "02:00:00:00:11:05",
+                                        "connectionType": "wired",
+                                        "parent_port": "8",
+                                    }
+                                ],
+                            },
+                        ],
+                    }
+                ]
+            }
+        },
+    }
+
+    snapshot = _snapshot_with_hosts(
+        FirewallaHostRuntime(
+            mac="02:00:00:00:10:01",
+            host_name="Auto Phone",
+            ip_address="192.168.200.51",
+            group_name=None,
+            network_name=None,
+            connection_type="phone",
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="02:00:00:00:11:01",
+            host_name="Restored Wired 1",
+            ip_address="192.168.200.61",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="02:00:00:00:11:02",
+            host_name="Restored Wired 2",
+            ip_address="192.168.200.62",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="02:00:00:00:11:03",
+            host_name="Restored Wired 3",
+            ip_address="192.168.200.63",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="02:00:00:00:11:04",
+            host_name="Wired Direct",
+            ip_address="192.168.200.64",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+        FirewallaHostRuntime(
+            mac="02:00:00:00:11:05",
+            host_name="Wired Nested",
+            ip_address="192.168.200.65",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        ),
+    )
+
+    with (
+        patch(
+            "custom_components.firewalla_local.managers.host_manager.dt_util.utcnow",
+            return_value=_PATCHED_NOW,
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        # Unknown AP staInfo does not create an auto tracker.
+        assert not any(
+            e.unique_id.endswith("_02:00:00:00:10:99_device_tracker")
+            for e in entity_registry.entities.values()
+        )
+
+        # Auto Wi-Fi tracker is enabled, hidden by default, translation-named.
+        wifi_entry = next(
+            e
+            for e in entity_registry.entities.values()
+            if e.unique_id.endswith("_02:00:00:00:10:01_device_tracker")
+        )
+        assert wifi_entry.disabled_by is None
+        assert wifi_entry.hidden_by == RegistryEntryHider.INTEGRATION
+        assert wifi_entry.translation_key == "auto_presence"
+        # MAC-associated without creating a picked-client device.
+        assert _tracked_client_device(hass, entry, "02:00:00:00:10:01") is None
+
+        # Restore: 1=home, 2=not_home (explicit False), 3=home (legacy).
+        assert hass.states.get("device_tracker.restored_wired_1").state == STATE_HOME
+        assert (
+            hass.states.get("device_tracker.restored_wired_2").state == STATE_NOT_HOME
+        )
+        assert hass.states.get("device_tracker.restored_wired_3").state == STATE_HOME
+
+        # Unhide auto trackers and reload to verify their live states and names.
+        for mac_suffix in ("10:01", "11:04", "11:05"):
+            auto_e = next(
+                e
+                for e in entity_registry.entities.values()
+                if e.unique_id.endswith(f"_02:00:00:00:{mac_suffix}_device_tracker")
+            )
+            entity_registry.async_update_entity(auto_e.entity_id, hidden_by=None)
+
+        # Reloading does not duplicate listeners or devices.
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+
+        wifi_state = _device_tracker_state_for_unique_suffix(
+            hass, "_02:00:00:00:10:01_device_tracker"
+        )
+        assert wifi_state.state == STATE_HOME
+        assert wifi_state.name == "Auto Phone"
+        assert wifi_state.attributes[ATTR_DEVICE_TRACKER_IS_WIRED] is False
+
+        # Direct & nested wired auto trackers are created and home.
+        wired_direct = _device_tracker_state_for_unique_suffix(
+            hass, "_02:00:00:00:11:04_device_tracker"
+        )
+        assert wired_direct.state == STATE_HOME
+        assert wired_direct.attributes[ATTR_DEVICE_TRACKER_IS_WIRED] is True
+        assert wired_direct.attributes[ATTR_DEVICE_TRACKER_SWITCH_PORT] == 4
+
+        wired_nested = _device_tracker_state_for_unique_suffix(
+            hass, "_02:00:00:00:11:05_device_tracker"
+        )
+        assert wired_nested.state == STATE_HOME
+        assert wired_nested.attributes[ATTR_DEVICE_TRACKER_IS_WIRED] is True
+        assert wired_nested.attributes[ATTR_DEVICE_TRACKER_SWITCH_PORT] == 8
+
+        tracker_entries = [
+            e
+            for e in er.async_entries_for_config_entry(entity_registry, entry.entry_id)
+            if e.domain == "device_tracker"
+        ]
+        assert len({e.unique_id for e in tracker_entries}) == len(tracker_entries)
+
+        # D17: disabling both options prunes unpicked entries & MAC devices.
+        hass.config_entries.async_update_entry(
+            entry,
+            options={
+                CONF_WIFI_CLIENT_TRACKERS: False,
+                CONF_WIRED_CLIENT_TRACKERS: False,
+                CONF_DEVICE_TRACKER_AWAY_WINDOW: 15,
+            },
+        )
+        await hass.async_block_till_done()
+        remaining_trackers = [
+            e
+            for e in er.async_entries_for_config_entry(entity_registry, entry.entry_id)
+            if e.domain == "device_tracker"
+        ]
+        assert remaining_trackers == []
+
+
+async def test_picked_tracker_promotion_and_mac_collision(
+    hass: HomeAssistant,
+) -> None:
+    """Promoting an auto tracker keeps user choices; MAC clash omits link."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={
+            CONF_DEVICE_TRACKERS: ["02:00:00:00:01:01"],
+        },
+    )
+    entry.add_to_hass(hass)
+    entity_registry = er.async_get(hass)
+    promoted_entry = entity_registry.async_get_or_create(
+        "device_tracker",
+        DOMAIN,
+        f"{entry.entry_id}_02:00:00:00:01:01_device_tracker",
+        config_entry=entry,
+        hidden_by=RegistryEntryHider.USER,
+        disabled_by=RegistryEntryDisabler.USER,
+    )
+    assert promoted_entry is not None
+
+    # AP claims MAC 02:00:00:00:01:01; user also picked 02:00:00:00:01:01.
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:01:01": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Office AP"},
+                    }
+                }
+            }
+        },
+    }
+    snapshot = _snapshot_with_hosts(
+        FirewallaHostRuntime(
+            mac="02:00:00:00:01:01",
+            host_name="Colliding Client",
+            ip_address="192.168.200.99",
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=1774285600.0,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+        )
+    )
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    # User hidden/disabled choices are preserved on promotion.
+    reloaded = entity_registry.async_get(promoted_entry.entity_id)
+    assert reloaded is not None
+    assert reloaded.hidden_by == RegistryEntryHider.USER
+    assert reloaded.disabled_by == RegistryEntryDisabler.USER
+
+    # build_tracked_client_device_info omits connections when contested by AP.
+    device_info = (
+        entry.runtime_data.integration_manager.build_tracked_client_device_info(
+            "02:00:00:00:01:01", snapshot.hosts[0]
+        )
+    )
+    assert "connections" not in device_info
+
+
+async def test_d17_empty_inventory_suspends_auto_tracker_pruning(
+    hass: HomeAssistant,
+) -> None:
+    """Empty inventory with auto trackers enabled suspends D17 pruning."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={CONF_WIFI_CLIENT_TRACKERS: True},
+    )
+    entry.add_to_hass(hass)
+    entity_registry = er.async_get(hass)
+    snapshot = _snapshot_with_hosts(_box_host())
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=snapshot,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    auto_entry = entity_registry.async_get_or_create(
+        "device_tracker",
+        DOMAIN,
+        f"{entry.entry_id}_02:00:00:00:aa:bb_device_tracker",
+        config_entry=entry,
+    )
+    # Manually invoke reconcile with empty inventory -> auto entry survives.
+    await (
+        entry.runtime_data.integration_manager.async_reconcile_device_tracker_entities(
+            (),
+            wifi_client_trackers_enabled=True,
+            wired_client_trackers_enabled=False,
+            known_host_macs=frozenset(),
+            wifi_station_macs=frozenset(),
+        )
+    )
+    assert entity_registry.async_get(auto_entry.entity_id) is not None
