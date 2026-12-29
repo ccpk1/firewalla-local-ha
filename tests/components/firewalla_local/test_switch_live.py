@@ -18,6 +18,7 @@ from custom_components.firewalla_local.coordinator import (
 )
 from custom_components.firewalla_local.managers.wireless_manager import (
     FirewallaWirelessManager,
+    _raw_port_str,
     normalize_topology_port,
 )
 
@@ -906,6 +907,11 @@ def test_normalize_topology_port_rejects_overlong_digits() -> None:
     assert normalize_topology_port("1" * 4301) is None
     assert normalize_topology_port(10**11) is None
     assert normalize_topology_port(10**5000) is None
+    assert _raw_port_str("1" * 11) is None
+    assert _raw_port_str("1" * 4301) is None
+    assert _raw_port_str(10**11) is None
+    assert _raw_port_str(10**5000) is None
+    assert _raw_port_str(-1) is None
     # Non-digit labels still pass through; the entity bounds them.
     assert normalize_topology_port("s" * 200) == "s" * 200
 

@@ -231,11 +231,14 @@ def _raw_port_str(value: object) -> str | None:
         if value < 0:
             return None
         try:
-            raw = str(value)
+            raw: str | None = str(value)
         except ValueError:
             return None
-        return raw if len(raw) <= 10 else None
-    return _as_str(value)
+    else:
+        raw = _as_str(value)
+    if raw is not None and raw.isascii() and raw.isdigit() and len(raw) > 10:
+        return None
+    return raw
 
 
 def normalize_topology_port(value: object) -> int | str | None:
@@ -250,8 +253,6 @@ def normalize_topology_port(value: object) -> int | str | None:
     if raw is None:
         return None
     if raw.isascii() and raw.isdigit():
-        if len(raw) > 10:
-            return None
         return int(raw)
     return raw
 
