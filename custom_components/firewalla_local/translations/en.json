@@ -256,6 +256,18 @@
           "uptime_seconds": {
             "name": "Uptime seconds"
           },
+          "booted_at": {
+            "name": "Booted at"
+          },
+          "booted_at_timestamp": {
+            "name": "Booted at (epoch)"
+          },
+          "fan_speed_rpm": {
+            "name": "Fan speed (RPM)"
+          },
+          "details_truncated": {
+            "name": "Details truncated"
+          },
           "purpose": {
             "name": "Purpose",
             "state": {

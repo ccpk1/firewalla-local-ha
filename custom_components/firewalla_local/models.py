@@ -291,6 +291,7 @@ class FirewallaApplianceRuntimeInput:
     memory_usage_ratio: float | None = None
     total_memory_mb: float | None = None
     uptime_seconds: int | None = None
+    fan_speed_rpm: int | None = None
     disk_usages: tuple[FirewallaDiskUsageInput, ...] = ()
 
 
@@ -319,6 +320,19 @@ class FirewallaWanRouting:
     traffic_share_percent: dict[str, int] | None = None
 
 
+@dataclass(slots=True, frozen=True)
+class FirewallaSystemPortState:
+    """Normalized physical Ethernet port state from nicStates."""
+
+    port: str
+    connected: bool
+    speed_mbps: int | None = None
+    duplex: str | None = None
+    mac: str | None = None
+    link_drops: int | None = None
+    errors: int | None = None
+
+
 @dataclass(slots=True)
 class FirewallaSystemStatus:
     """Normalized system-status state for the Firewalla appliance."""
@@ -337,6 +351,7 @@ class FirewallaSystemStatus:
     memory_usage_percent: float | None = None
     memory_free_mb: float | None = None
     uptime_seconds: int | None = None
+    fan_speed_rpm: int | None = None
     disk_usage_percent_by_mount: dict[str, int] | None = None
 
 

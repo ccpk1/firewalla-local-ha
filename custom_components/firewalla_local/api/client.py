@@ -231,6 +231,7 @@ _RAW_SYSTEM_TIMEZONE_KEY: Final = "timezone"
 _RAW_SYSTEM_PUBLIC_IP_KEY: Final = "publicIp"
 _RAW_SYSTEM_PUBLIC_IPS_KEY: Final = "publicIps"
 _RAW_SYSTEM_OS_UPTIME_KEY: Final = "osUptime"
+_RAW_SYSTEM_FAN_SPEED_KEY: Final = "fanSpeed"
 _RAW_SYSTEM_SYS_METRICS_KEY: Final = "sysMetrics"
 _RAW_SYSTEM_SYS_METRICS_CPU_USAGE_1_KEY: Final = "cpuUsage1"
 _RAW_SYSTEM_SYS_METRICS_MEMORY_USAGE_KEY: Final = "memUsage"
@@ -1649,6 +1650,9 @@ class FirewallaApiClient:
                 sys_metrics.get(_RAW_SYSTEM_SYS_METRICS_TOTAL_MEMORY_KEY)
             ),
             uptime_seconds=self._coerce_int(data.get(_RAW_SYSTEM_OS_UPTIME_KEY)),
+            fan_speed_rpm=self._coerce_non_negative_int(
+                data.get(_RAW_SYSTEM_FAN_SPEED_KEY)
+            ),
             disk_usages=disk_usages,
         )
 
@@ -2902,6 +2906,11 @@ class FirewallaApiClient:
         absent one.
         """
         return normalized_int(value)
+
+    def _coerce_non_negative_int(self, value: object) -> int | None:
+        """Coerce a non-negative integer, treating negative sentinels as absent."""
+        parsed = self._coerce_int(value)
+        return parsed if parsed is not None and parsed >= 0 else None
 
     def _coerce_boolish(self, value: object) -> bool | None:
         """Coerce a Firewalla bool-like value to bool.

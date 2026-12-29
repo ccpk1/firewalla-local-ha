@@ -53,6 +53,7 @@ from ..models import (
     FirewallaSpeedTestRecord,
     FirewallaSpeedTestResult,
     FirewallaSystemInfo,
+    FirewallaSystemPortState,
     FirewallaSystemStatus,
     FirewallaUsageHistoryDeviceUsage,
     FirewallaUsageHistoryEntry,
@@ -890,11 +891,62 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
 
         return " ".join(part.capitalize() for part in model.split())
 
+    def get_system_ports(self) -> dict[str, FirewallaSystemPortState]:
+        """Return normalized physical Ethernet port states from nicStates."""
+        raw_nic_states = (self.coordinator.last_init_payload or {}).get("nicStates")
+        if not isinstance(raw_nic_states, dict):
+            return {}
+
+        ports: dict[str, FirewallaSystemPortState] = {}
+        for port_name in sorted(
+            name for name in raw_nic_states if isinstance(name, str) and name
+        ):
+            raw_state = raw_nic_states[port_name]
+            if not isinstance(raw_state, dict):
+                continue
+            carrier = raw_state.get("carrier")
+            connected = isinstance(carrier, str) and carrier.strip() == "1"
+            parsed_speed = normalized_int(raw_state.get("speed"))
+            speed_mbps = (
+                parsed_speed if parsed_speed is not None and parsed_speed > 0 else None
+            )
+            raw_address = raw_state.get("address")
+            mac = raw_address if isinstance(raw_address, str) else None
+            parsed_drops = normalized_int(raw_state.get("linkDown"))
+            link_drops = (
+                parsed_drops if parsed_drops is not None and parsed_drops >= 0 else None
+            )
+            error_parts = [
+                value
+                for key in ("rxError", "txError", "crcError")
+                if (value := normalized_int(raw_state.get(key))) is not None
+                and value >= 0
+            ]
+            errors = sum(error_parts) if len(error_parts) == 3 else None
+            ports[port_name] = FirewallaSystemPortState(
+                port=port_name,
+                connected=connected,
+                speed_mbps=speed_mbps,
+                duplex=normalized_string(raw_state.get("duplex")),
+                mac=mac,
+                link_drops=link_drops,
+                errors=errors,
+            )
+        return ports
+
     def _build_system_status(
         self, appliance_runtime: FirewallaApplianceRuntimeInput
     ) -> FirewallaSystemStatus:
         """Shape the appliance status view from protocol-facing input."""
         wan_ip, wan_ips = self._build_wan_ips()
+        fan_speed_rpm = appliance_runtime.fan_speed_rpm
+        if fan_speed_rpm is None:
+            raw_fan_speed = (self.coordinator.last_init_payload or {}).get("fanSpeed")
+            parsed_fan_speed = normalized_int(raw_fan_speed)
+            if parsed_fan_speed is not None and parsed_fan_speed >= 0:
+                fan_speed_rpm = parsed_fan_speed
+        elif fan_speed_rpm < 0:
+            fan_speed_rpm = None
         return FirewallaSystemStatus(
             booting_complete=appliance_runtime.booting_complete,
             box_image_codename=appliance_runtime.dist_codename,
@@ -910,6 +962,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             memory_usage_percent=self._build_memory_usage_percent(appliance_runtime),
             memory_free_mb=self._build_memory_free_mb(appliance_runtime),
             uptime_seconds=appliance_runtime.uptime_seconds,
+            fan_speed_rpm=fan_speed_rpm,
             disk_usage_percent_by_mount=self._build_disk_usage_percent_by_mount(
                 appliance_runtime.disk_usages
             ),

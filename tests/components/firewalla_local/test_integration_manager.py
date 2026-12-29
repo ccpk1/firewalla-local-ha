@@ -2135,3 +2135,89 @@ def test_get_networks_keep_the_transport_behind_each_lossy_kind() -> None:
         "bond"
     )
     assert by_uuid["00000000-0000-0000-0000-000000000004"].interface_category == "phy"
+
+
+def _system_ports_manager(
+    nic_states: dict[str, object],
+) -> FirewallaIntegrationManager:
+    """Return an integration manager holding the given nicStates payload."""
+    manager = _build_manager(_talker_snapshot())
+    manager.coordinator.last_init_payload = dict(
+        manager.coordinator.last_init_payload, nicStates=nic_states
+    )
+    return manager
+
+
+def test_get_system_ports_parses_link_and_error_counters() -> None:
+    """Test nicStates parses link, speed, MAC, duplex, drops and errors."""
+    manager = _system_ports_manager(
+        {
+            "eth0": {
+                "carrier": "1",
+                "speed": "1000",
+                "address": "20:6D:31:01:5E:DD",
+                "duplex": "full",
+                "linkDown": "3",
+                "rxError": 1,
+                "txError": 2,
+                "crcError": 3,
+            },
+            "eth1": {"carrier": "0", "speed": "-1"},
+            "": {"carrier": "1"},
+            "eth2": "bad",
+        }
+    )
+
+    ports = manager.get_system_ports()
+
+    assert list(ports) == ["eth0", "eth1"]
+    eth0 = ports["eth0"]
+    assert eth0.connected is True
+    assert eth0.speed_mbps == 1000
+    assert eth0.mac == "20:6D:31:01:5E:DD"
+    assert eth0.duplex == "full"
+    assert eth0.link_drops == 3
+    assert eth0.errors == 6
+    eth1 = ports["eth1"]
+    assert eth1.connected is False
+    assert eth1.speed_mbps is None
+    assert eth1.duplex is None
+    assert eth1.errors is None
+
+
+def test_get_system_ports_requires_all_three_error_parts() -> None:
+    """Test the error sum is absent unless all three counters parse."""
+    manager = _system_ports_manager(
+        {
+            "eth0": {"carrier": "1", "rxError": 1, "txError": "bad", "crcError": 0},
+            "eth1": {"carrier": "1", "rxError": -1, "txError": 0, "crcError": 0},
+        }
+    )
+
+    ports = manager.get_system_ports()
+
+    assert ports["eth0"].errors is None
+    assert ports["eth1"].errors is None
+
+
+def test_system_status_prefers_runtime_fan_speed_then_payload() -> None:
+    """Test fanSpeed falls back to the init payload and rejects negatives."""
+    manager = _build_manager(_talker_snapshot())
+
+    with_runtime = manager._build_system_status(
+        FirewallaApplianceRuntimeInput(fan_speed_rpm=2200)
+    )
+    assert with_runtime.fan_speed_rpm == 2200
+
+    manager.coordinator.last_init_payload = {"fanSpeed": 2500}
+    assert (
+        manager._build_system_status(FirewallaApplianceRuntimeInput()).fan_speed_rpm
+        == 2500
+    )
+
+    assert (
+        manager._build_system_status(
+            FirewallaApplianceRuntimeInput(fan_speed_rpm=-1)
+        ).fan_speed_rpm
+        is None
+    )

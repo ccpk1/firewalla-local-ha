@@ -52,6 +52,7 @@ from custom_components.firewalla_local.const import (
     ATTR_AP_UPSTREAM_RSSI,
     ATTR_AP_UPSTREAM_RX_RATE,
     ATTR_AP_UPSTREAM_TX_RATE,
+    ATTR_DETAILS_TRUNCATED,
     ATTR_INTEGRATION,
     ATTR_NETWORK_BLOCK_ICMP,
     ATTR_NETWORK_DHCP,
@@ -84,6 +85,9 @@ from custom_components.firewalla_local.const import (
     ATTR_SSID_VLAN_ID,
     ATTR_SSID_WPA3,
     ATTR_SYSTEM_BLUETOOTH_MAC,
+    ATTR_SYSTEM_BOOTED_AT,
+    ATTR_SYSTEM_BOOTED_AT_TIMESTAMP,
+    ATTR_SYSTEM_FAN_SPEED_RPM,
     ATTR_SYSTEM_PORTS,
     ATTR_SYSTEM_TIMEZONE,
     ATTR_SYSTEM_WAN_ROUTING,
@@ -1461,8 +1465,18 @@ async def test_system_status_exposes_ports_attribute(
             "link": "up",
             "speed_mbps": 1000,
             "mac": "20:6D:31:01:5E:DD",
+            "duplex": None,
+            "link_drops": None,
+            "errors": None,
         },
-        "eth1": {"link": "down", "speed_mbps": None, "mac": None},
+        "eth1": {
+            "link": "down",
+            "speed_mbps": None,
+            "mac": None,
+            "duplex": None,
+            "link_drops": None,
+            "errors": None,
+        },
     }
     assert system_state.attributes[ATTR_SYSTEM_BLUETOOTH_MAC] == "20:6D:31:FC:1C:56"
     assert system_state.attributes[ATTR_SYSTEM_TIMEZONE] is None
@@ -2988,3 +3002,203 @@ async def test_ap_and_ssid_reconcile_retire_old_sensor_entities(
     assert registry.async_get("switch.firewalla_ssid_castle_guest") is not None
     assert registry.async_get("binary_sensor.main_floor_ap_status") is not None
     assert registry.async_get("binary_sensor.main_floor_health") is not None
+
+
+def _gold_ports_payload() -> dict[str, object]:
+    """Return a raw init payload with extended Gold port telemetry."""
+    return {
+        "policyRules": [],
+        "fanSpeed": 2500,
+        "nicStates": {
+            "eth0": {
+                "carrier": "1",
+                "speed": "1000",
+                "address": "20:6D:31:01:5E:DD",
+                "duplex": "full",
+                "linkDown": 3,
+                "rxError": 1,
+                "txError": 2,
+                "crcError": 3,
+            },
+            "eth1": {
+                "carrier": "0",
+                "speed": "-1",
+                "address": "20:6D:31:01:5E:DE",
+                "duplex": "half",
+                "linkDown": 0,
+                "rxError": 0,
+                "txError": "bad",
+                "crcError": 0,
+            },
+        },
+    }
+
+
+def _snapshot_with_runtime(
+    runtime: FirewallaApplianceRuntimeInput,
+) -> FirewallaRuntimeSnapshot:
+    """Return a runtime snapshot carrying the requested appliance runtime."""
+    return FirewallaRuntimeSnapshot(
+        appliance_identity=FirewallaApplianceIdentityInput(
+            host="192.168.200.1",
+            group_name="Firewalla",
+            device_name=None,
+            model="gold",
+            serial_number="serial-123",
+            software_version="1.0.0",
+        ),
+        appliance_runtime=runtime,
+        policy_rules=(),
+        exception_rule_count=0,
+        hosts=(_box_host(),),
+    )
+
+
+async def test_system_status_exposes_ports_with_error_counters(
+    hass: HomeAssistant,
+) -> None:
+    """Test Gold ports publish duplex, link drops and summed errors."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_gold_ports_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    system_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_system_status_binary_sensor"
+    )
+    assert system_state is not None
+
+    # Original fields render byte-for-byte; extensions ride alongside.
+    assert system_state.attributes[ATTR_SYSTEM_PORTS] == {
+        "eth0": {
+            "link": "up",
+            "speed_mbps": 1000,
+            "mac": "20:6D:31:01:5E:DD",
+            "duplex": "full",
+            "link_drops": 3,
+            "errors": 6,
+        },
+        # One malformed error counter voids the whole sum, not the record.
+        "eth1": {
+            "link": "down",
+            "speed_mbps": None,
+            "mac": "20:6D:31:01:5E:DE",
+            "duplex": "half",
+            "link_drops": 0,
+            "errors": None,
+        },
+    }
+    # Zero counters are data, not absence.
+    assert system_state.attributes[ATTR_SYSTEM_PORTS]["eth1"]["link_drops"] == 0
+    assert system_state.attributes[ATTR_SYSTEM_FAN_SPEED_RPM] == 2500
+    assert ATTR_DETAILS_TRUNCATED not in system_state.attributes
+
+
+async def test_system_status_exposes_booted_at_and_holds_jitter(
+    hass: HomeAssistant,
+) -> None:
+    """Test booted_at pairs with its epoch twin and holds 60s jitter.
+
+    The boot instant derives from the completed refresh timestamp minus valid
+    uptime, rounded to the minute. A later poll whose candidate moves by at
+    most a minute keeps the previous instant; a larger move republishes.
+    """
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+    )
+    entry.add_to_hass(hass)
+    current = {
+        "snapshot": _snapshot_with_runtime(
+            FirewallaApplianceRuntimeInput(uptime_seconds=3600)
+        )
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            side_effect=lambda *args, **kwargs: current["snapshot"],
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        def _booted_attributes() -> tuple[object, object]:
+            state = _binary_sensor_state_for_unique_suffix(
+                hass, "_system_status_binary_sensor"
+            )
+            assert state is not None
+            return (
+                state.attributes[ATTR_SYSTEM_BOOTED_AT],
+                state.attributes[ATTR_SYSTEM_BOOTED_AT_TIMESTAMP],
+            )
+
+        updated_at = entry.runtime_data.coordinator.last_runtime_data_updated_at
+        assert updated_at is not None
+        expected_epoch = round((updated_at.timestamp() - 3600) / 60) * 60
+        booted_at, booted_at_timestamp = _booted_attributes()
+        assert booted_at_timestamp == expected_epoch
+        assert booted_at == datetime.fromtimestamp(expected_epoch, tz=UTC).isoformat()
+
+        # A 60-second candidate move holds the previous instant.
+        current["snapshot"] = _snapshot_with_runtime(
+            FirewallaApplianceRuntimeInput(uptime_seconds=3660)
+        )
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert _booted_attributes() == (booted_at, booted_at_timestamp)
+
+        # A larger move republishes the new rounded instant.
+        current["snapshot"] = _snapshot_with_runtime(
+            FirewallaApplianceRuntimeInput(uptime_seconds=7200)
+        )
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        moved_at, moved_at_timestamp = _booted_attributes()
+        assert moved_at_timestamp != booted_at_timestamp
+        assert moved_at_timestamp is not None
+        assert (
+            moved_at == datetime.fromtimestamp(moved_at_timestamp, tz=UTC).isoformat()
+        )
+
+        # Missing uptime publishes a missing boot time, never a guess.
+        current["snapshot"] = _snapshot_with_runtime(FirewallaApplianceRuntimeInput())
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert _booted_attributes() == (None, None)

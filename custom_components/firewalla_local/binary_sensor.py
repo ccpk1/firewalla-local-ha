@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
@@ -61,6 +63,7 @@ from .const import (
     ATTR_AP_UPSTREAM_RSSI,
     ATTR_AP_UPSTREAM_RX_RATE,
     ATTR_AP_UPSTREAM_TX_RATE,
+    ATTR_DETAILS_TRUNCATED,
     ATTR_NETWORK_BLOCK_ICMP,
     ATTR_NETWORK_DHCP,
     ATTR_NETWORK_DNS_SERVERS,
@@ -94,6 +97,8 @@ from .const import (
     ATTR_SSID_WPA3,
     ATTR_SYSTEM_BLUETOOTH_MAC,
     ATTR_SYSTEM_BOOT_COMPLETE,
+    ATTR_SYSTEM_BOOTED_AT,
+    ATTR_SYSTEM_BOOTED_AT_TIMESTAMP,
     ATTR_SYSTEM_BOX_IMAGE_CODENAME,
     ATTR_SYSTEM_BOX_IMAGE_VERSION,
     ATTR_SYSTEM_CLOUD_CONNECTED,
@@ -101,6 +106,7 @@ from .const import (
     ATTR_SYSTEM_CURRENT_WAN_USAGE,
     ATTR_SYSTEM_DDNS,
     ATTR_SYSTEM_DISK_USAGE_PERCENT_BY_MOUNT,
+    ATTR_SYSTEM_FAN_SPEED_RPM,
     ATTR_SYSTEM_FIRMWARE_RELEASE_TYPE,
     ATTR_SYSTEM_HOSTS_OFFLINE,
     ATTR_SYSTEM_HOSTS_ONLINE,
@@ -180,6 +186,7 @@ from .coordinator import (
     get_enabled_ssid_entities,
 )
 from .entity import FirewallaEntity
+from .helpers.attribute_budget import apply_budget, drop_trailing_records
 from .helpers.usage_report import serialize_usage_summary
 from .helpers.wan_publish import serialize_wan_health, serialize_wan_routing
 from .managers.wireless_manager import (
@@ -202,7 +209,7 @@ from .utils.network import (
     wan_health_by_interface,
     wan_role,
 )
-from .utils.values import iso_instant, normalized_int
+from .utils.values import iso_instant
 
 PARALLEL_UPDATES = 0
 
@@ -272,6 +279,7 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
             object_id=_SYSTEM_STATUS_OBJECT_ID,
             suffix=ENTITY_SUFFIX_BINARY_SENSOR,
         )
+        self._last_booted_at: datetime | None = None
 
     @property
     def is_on(self) -> bool | None:
@@ -282,7 +290,10 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
     def extra_state_attributes(self) -> dict[str, object]:
         """Return stable system-status metadata attributes."""
         system_status = self.system_status
-        return {
+        booted_at = self._build_booted_at(
+            system_status.uptime_seconds if system_status is not None else None
+        )
+        attributes: dict[str, object] = {
             **self.build_state_attributes(TRANS_KEY_PURPOSE_SYSTEM_BOOT_STATUS),
             **self.build_activity_basis_attributes(),
             ATTR_SYSTEM_UPTIME: (
@@ -292,6 +303,13 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
             ),
             ATTR_SYSTEM_UPTIME_SECONDS: (
                 system_status.uptime_seconds if system_status is not None else None
+            ),
+            ATTR_SYSTEM_BOOTED_AT: iso_instant(booted_at),
+            ATTR_SYSTEM_BOOTED_AT_TIMESTAMP: (
+                booted_at.timestamp() if booted_at is not None else None
+            ),
+            ATTR_SYSTEM_FAN_SPEED_RPM: (
+                system_status.fan_speed_rpm if system_status is not None else None
             ),
             ATTR_SYSTEM_BOOT_COMPLETE: (
                 system_status.booting_complete if system_status is not None else None
@@ -362,38 +380,51 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
                 system_status.timezone_name if system_status is not None else None
             ),
         }
+        return apply_budget(
+            attributes,
+            (drop_trailing_records(ATTR_SYSTEM_PORTS),),
+            marker_key=ATTR_DETAILS_TRUNCATED,
+        )
 
     def _build_ports_attribute(self) -> dict[str, dict[str, str | int | None]]:
-        """Return the physical port link/speed/MAC map from nicStates."""
-        raw_nic_states = (self.coordinator.last_init_payload or {}).get("nicStates")
-        if not isinstance(raw_nic_states, dict):
-            return {}
-
-        ports: dict[str, dict[str, str | int | None]] = {}
-        for port_name, raw_state in raw_nic_states.items():
-            if not isinstance(port_name, str) or not port_name:
-                continue
-            if not isinstance(raw_state, dict):
-                continue
-            carrier = raw_state.get("carrier")
-            speed = raw_state.get("speed")
-            ports[port_name] = {
-                "link": "up" if carrier == "1" else "down",
-                "speed_mbps": self._normalized_port_speed(speed),
-                "mac": raw_state.get("address"),
+        """Return the physical port state map with link and error counters."""
+        return {
+            port_name: {
+                "link": "up" if port.connected else "down",
+                "speed_mbps": port.speed_mbps,
+                "mac": port.mac,
+                "duplex": port.duplex,
+                "link_drops": port.link_drops,
+                "errors": port.errors,
             }
-        return ports
+            for port_name, port in self.integration_manager.get_system_ports().items()
+        }
 
-    @staticmethod
-    def _normalized_port_speed(value: object) -> int | None:
-        """Return a port speed in Mbps, or None when unknown/inactive.
+    def _build_booted_at(self, uptime_seconds: int | None) -> datetime | None:
+        """Return the box boot time rounded to the nearest minute.
 
-        The box reports this as a numeric string and uses ``-1`` for an
-        inactive port, so a non-positive reading means "no link" rather than
-        "zero speed".
+        Uses the completed refresh timestamp minus valid uptime. The previous
+        valid instant is held when a new candidate jitters by at most 60
+        seconds so the published time does not flap between polls.
         """
-        parsed = normalized_int(value)
-        return parsed if parsed is not None and parsed > 0 else None
+        updated_at = self.coordinator.last_runtime_data_updated_at
+        if uptime_seconds is None or uptime_seconds < 0 or updated_at is None:
+            return None
+        boot_epoch = updated_at.timestamp() - uptime_seconds
+        if boot_epoch <= 0:
+            return None
+        rounded_epoch = round(boot_epoch / 60) * 60
+        try:
+            candidate = datetime.fromtimestamp(rounded_epoch, tz=UTC)
+        except (OverflowError, OSError, ValueError):
+            return None
+        if (
+            self._last_booted_at is not None
+            and abs((candidate - self._last_booted_at).total_seconds()) <= 60
+        ):
+            return self._last_booted_at
+        self._last_booted_at = candidate
+        return candidate
 
     def _build_bluetooth_mac_attribute(self) -> str | None:
         """Return the box Bluetooth MAC from the init payload."""

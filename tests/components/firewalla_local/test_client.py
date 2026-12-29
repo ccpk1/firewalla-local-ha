@@ -3297,3 +3297,34 @@ async def test_a_malformed_flow_page_raises_rather_than_returning_nothing(
                 target="31",
                 count=300,
             )
+
+
+@pytest.mark.parametrize(
+    ("fan_speed", "expected"),
+    [
+        pytest.param(2500, 2500, id="valid_rpm"),
+        pytest.param("2500", 2500, id="numeric_string"),
+        pytest.param(0, 0, id="zero_is_data"),
+        pytest.param(-1, None, id="negative_sentinel_absent"),
+        pytest.param("bad", None, id="garbage_absent"),
+        pytest.param(True, None, id="bool_absent"),
+        pytest.param(None, None, id="missing_absent"),
+    ],
+)
+async def test_appliance_runtime_parses_fan_speed(
+    fan_speed: object, expected: int | None
+) -> None:
+    """Test fanSpeed parses as a nonnegative integer, sentinels as absent."""
+    async with ClientSession() as session:
+        client = FirewallaApiClient(
+            session=session,
+            host="192.168.200.1",
+            gid="gid-123",
+            eid="eid-123",
+            aid="aid-123",
+            symmetric_key=TEST_SYMMETRIC_KEY,
+            device_name="Home Assistant",
+        )
+        snapshot = client.build_runtime_snapshot({"fanSpeed": fan_speed})
+
+    assert snapshot.appliance_runtime.fan_speed_rpm == expected

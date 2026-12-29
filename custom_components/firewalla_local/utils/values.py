@@ -41,6 +41,10 @@ from datetime import UTC, datetime
 from math import isfinite
 from typing import Final
 
+# Threshold above which an epoch value is treated as milliseconds rather than
+# seconds (~year 33,658 in seconds, ~2001-09-09 in milliseconds).
+_EPOCH_MILLISECONDS_THRESHOLD: Final = 1_000_000_000_000.0
+
 # Representations of a boolean the box actually puts on the wire. Measured
 # across 259 rules and the network and host inventories.
 _BOOL_TRUE_STRINGS: Final = frozenset({"1", "true", "yes"})
@@ -195,6 +199,21 @@ def _finite_seconds(value: object) -> float | None:
     seconds = normalized_float(value)
     if seconds is None or not isfinite(seconds):
         return None
+    return seconds
+
+
+def normalized_epoch_seconds(value: object) -> float | None:
+    """Return finite positive epoch seconds, scaling millisecond timestamps.
+
+    Accepts ``int``, ``float``, or numeric strings; rejects ``bool``,
+    non-finite floats, and non-positive sentinel values (``<= 0``). Values
+    above ``1e12`` are divided by ``1000`` to convert milliseconds to seconds.
+    """
+    seconds = _finite_seconds(value)
+    if seconds is None or seconds <= 0:
+        return None
+    if seconds > _EPOCH_MILLISECONDS_THRESHOLD:
+        seconds /= 1000.0
     return seconds
 
 

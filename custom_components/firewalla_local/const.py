@@ -113,6 +113,10 @@ ATTR_SYSTEM_RUNTIME_DATA_UPDATED_AT_TIMESTAMP: Final = (
 )
 ATTR_SYSTEM_UPTIME: Final = "uptime"
 ATTR_SYSTEM_UPTIME_SECONDS: Final = "uptime_seconds"
+ATTR_SYSTEM_BOOTED_AT: Final = "booted_at"
+ATTR_SYSTEM_BOOTED_AT_TIMESTAMP: Final = "booted_at_timestamp"
+ATTR_SYSTEM_FAN_SPEED_RPM: Final = "fan_speed_rpm"
+ATTR_DETAILS_TRUNCATED: Final = "details_truncated"
 ATTR_SYSTEM_WAN_IP: Final = "wan_ip"
 ATTR_SYSTEM_WAN_IPS: Final = "wan_ips"
 ATTR_SYSTEM_WAN_ROUTING: Final = "wan_routing"

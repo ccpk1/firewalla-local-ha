@@ -1,0 +1,155 @@
+"""Bounded serialization for published attribute dictionaries (D9).
+
+Every integration attribute dictionary is budgeted at 12,288 UTF-8 bytes of
+compact JSON, and the complete Home Assistant state dictionary (attributes
+plus HA-added fields) must stay below 16,384 bytes. Lists shed in a fixed
+priority order -- bounded detail lists first, then trailing port records in
+stable order -- and any shedding sets ``details_truncated`` so a consumer can
+tell a complete dictionary from a shed one.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Mapping
+from typing import Any, Final
+
+#: Byte budget for one integration attribute dictionary, measured as compact
+#: JSON in UTF-8.
+ATTRIBUTE_BUDGET_BYTES: Final = 12_288
+#: Byte budget for the complete HA state dictionary including HA-added fields.
+HA_STATE_BUDGET_BYTES: Final = 16_384
+#: Marker set when shedding removed detail; its own bytes count toward the fit.
+TRUNCATION_MARKER: Final = "details_truncated"
+#: Default cap for bounded detail lists (host, weak-host and mapping lists).
+DEFAULT_LIST_CAP: Final = 20
+#: Bound for new display text, applied at a character boundary.
+DISPLAY_TEXT_BOUND_BYTES: Final = 128
+
+#: One shedding pass: receives a copy of the working dictionary and returns
+#: the shed copy, or an unchanged dictionary when it has nothing left to shed.
+BudgetStep = Callable[[dict[str, Any]], dict[str, Any]]
+
+
+def measure_bytes(attributes: Mapping[str, Any]) -> int:
+    """Return the compact-JSON UTF-8 byte size of one attribute dictionary.
+
+    Key order is sorted so repeated polls of the same content measure the
+    same, regardless of the order the payload delivered its maps in.
+    """
+    return len(
+        json.dumps(
+            attributes, separators=(",", ":"), sort_keys=True, default=str
+        ).encode("utf-8")
+    )
+
+
+def fits_attribute_budget(attributes: Mapping[str, Any]) -> bool:
+    """Return whether one attribute dictionary fits the per-entity budget."""
+    return measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
+
+
+def cap_list(
+    values: list[Any], limit: int = DEFAULT_LIST_CAP
+) -> tuple[list[Any], bool]:
+    """Cap one detail list, reporting whether entries were shed."""
+    if len(values) <= limit:
+        return values, False
+    return values[:limit], True
+
+
+def bound_text(
+    text: str, limit_bytes: int = DISPLAY_TEXT_BOUND_BYTES
+) -> tuple[str, bool]:
+    """Bound display text to a byte limit at a character boundary."""
+    raw = text.encode("utf-8")
+    if len(raw) <= limit_bytes:
+        return text, False
+    return raw[:limit_bytes].decode("utf-8", errors="ignore"), True
+
+
+def drop_trailing_records(ports_key: str) -> BudgetStep:
+    """Return a step shedding trailing records of one ports map.
+
+    Records shed last in stable (sorted-key) order, one per application, so
+    repeated passes converge on a fitting dictionary without reordering it.
+    """
+
+    def _step(attributes: dict[str, Any]) -> dict[str, Any]:
+        ports = attributes.get(ports_key)
+        if not isinstance(ports, dict) or not ports:
+            return attributes
+        trimmed = dict(sorted(ports.items()))
+        trimmed.popitem()
+        return {**attributes, ports_key: trimmed}
+
+    return _step
+
+
+def cap_vlan_lists(ports_key: str, limit: int = DEFAULT_LIST_CAP) -> BudgetStep:
+    """Return a step capping tagged/untagged VLAN lists inside one ports map.
+
+    VLAN membership lists are optional settings lists: they shed before port
+    records do, and only when the dictionary is over budget, so ordinary
+    trunks publish complete membership.
+    """
+
+    def _step(attributes: dict[str, Any]) -> dict[str, Any]:
+        ports = attributes.get(ports_key)
+        if not isinstance(ports, dict):
+            return attributes
+        changed = False
+        trimmed: dict[str, Any] = {}
+        for name, record in ports.items():
+            if not isinstance(record, dict):
+                trimmed[name] = record
+                continue
+            new_record = dict(record)
+            for list_key in ("tagged", "untagged"):
+                values = new_record.get(list_key)
+                if isinstance(values, list) and len(values) > limit:
+                    new_record[list_key] = values[:limit]
+                    changed = True
+            trimmed[name] = new_record
+        if not changed:
+            return attributes
+        return {**attributes, ports_key: trimmed}
+
+    return _step
+
+
+def apply_budget(
+    attributes: Mapping[str, Any],
+    steps: tuple[BudgetStep, ...],
+    *,
+    marker_key: str = TRUNCATION_MARKER,
+) -> dict[str, Any]:
+    """Shed detail until one attribute dictionary fits the budget.
+
+    Steps run in priority order and repeat until the dictionary (including
+    the marker's own bytes) fits or no step sheds anything further. The
+    marker is set only when a step actually shed detail.
+    """
+    working = dict(attributes)
+    shed = False
+    while not _fits_with_marker(working, shed, marker_key):
+        progressed = False
+        for step in steps:
+            stepped = step(dict(working))
+            if stepped != working:
+                working = stepped
+                shed = True
+                progressed = True
+                break
+        if not progressed:
+            break
+    if shed:
+        working[marker_key] = True
+    return working
+
+
+def _fits_with_marker(working: Mapping[str, Any], shed: bool, marker_key: str) -> bool:
+    """Return whether the working dictionary fits, counting the marker."""
+    if shed:
+        working = {**working, marker_key: True}
+    return measure_bytes(working) <= ATTRIBUTE_BUDGET_BYTES
