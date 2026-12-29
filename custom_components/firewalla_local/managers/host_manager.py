@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 
+from homeassistant.helpers import device_registry as dr
 from homeassistant.util import dt as dt_util
 
 from ..api import FirewallaApiClient
@@ -29,6 +30,7 @@ from ..utils.host_activity import (
     is_host_online,
     is_vpn_peer,
     reference_last_active,
+    select_new_hosts,
 )
 from ..utils.mac import normalize_mac_address
 from .base_manager import FirewallaBaseManager
@@ -51,6 +53,9 @@ class FirewallaHostManager(FirewallaBaseManager):
         )
         self._configured_device_tracker_macs = self._get_configured_device_tracker_macs(
             entry.options
+        )
+        self._picked_device_tracker_macs = frozenset(
+            dr.format_mac(mac) for mac in self._configured_device_tracker_macs
         )
 
     @staticmethod
@@ -262,6 +267,10 @@ class FirewallaHostManager(FirewallaBaseManager):
         """Return the device-tracker MACs configured when this manager loaded."""
         return self._configured_device_tracker_macs
 
+    def is_picked_device_tracker(self, mac: str) -> bool:
+        """Return whether one MAC is explicitly selected as a device tracker."""
+        return dr.format_mac(mac) in self._picked_device_tracker_macs
+
     def get_hosts(self) -> tuple[FirewallaHostRuntime, ...]:
         """Return the normalized host inventory from the latest snapshot."""
         if self.coordinator.data is None:
@@ -339,6 +348,20 @@ class FirewallaHostManager(FirewallaBaseManager):
     def count_total_devices(self) -> int:
         """Return the total number of normalized hosts in the latest snapshot."""
         return len(self.get_hosts())
+
+    def new_hosts_in_window(self, window_seconds: int) -> tuple[int, list[str]] | None:
+        """Return the new-host count and labels measured against activity.
+
+        The reference is the shared activity basis, never the wall clock.
+        ``None`` when nothing was ever active, which is unknown rather than
+        an empty inventory.
+        """
+        basis = self.activity_basis()
+        return select_new_hosts(
+            self.get_hosts(),
+            reference_at=basis.reference_at,
+            window_seconds=window_seconds,
+        )
 
     def is_watched_device_online(self, host: FirewallaHostRuntime) -> bool | None:
         """Return whether one normalized host appears online for watched devices."""

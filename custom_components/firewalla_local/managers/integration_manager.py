@@ -12,7 +12,11 @@ from typing import TYPE_CHECKING, Final
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.entity_registry import RegistryEntryDisabler
+from homeassistant.helpers.entity_registry import (
+    RegistryEntryDisabler,
+    RegistryEntryHider,
+)
+from homeassistant.util import dt as dt_util
 
 from ..api.exceptions import FirewallaApiError
 from ..const import (
@@ -22,19 +26,30 @@ from ..const import (
     ENTITY_SUFFIX_DEVICE_TRACKER,
     ENTITY_SUFFIX_SENSOR,
     ENTITY_SUFFIX_SWITCH,
+    LOGGER,
     MANUFACTURER,
     PLATFORM_BINARY_SENSOR,
     PLATFORM_DEVICE_TRACKER,
     PLATFORM_SENSOR,
     PLATFORM_SWITCH,
 )
-from ..helpers.device_registry import via_device_kwargs
+from ..helpers.device_registry import (
+    async_get_entry_device,
+    async_remove_entry_device,
+    device_belongs_to_entry,
+    find_other_device_with_connection,
+    via_device_kwargs,
+)
 from ..models import (
     FirewallaApplianceIdentityInput,
     FirewallaApplianceRuntimeInput,
+    FirewallaBlockedCategorySummary,
+    FirewallaBlockedDestinationsSummary,
+    FirewallaBlockedInboundSummary,
     FirewallaDiskUsageInput,
     FirewallaGroupRuntime,
     FirewallaHostRuntime,
+    FirewallaInboundRegion,
     FirewallaInternetQualitySample,
     FirewallaNetwork,
     FirewallaNetworkHostRanking,
@@ -53,7 +68,11 @@ from ..models import (
     FirewallaSpeedTestRecord,
     FirewallaSpeedTestResult,
     FirewallaSystemInfo,
+    FirewallaSystemPortState,
+    FirewallaSystemSettings,
     FirewallaSystemStatus,
+    FirewallaUpnpMapping,
+    FirewallaUpnpSummary,
     FirewallaUsageHistoryDeviceUsage,
     FirewallaUsageHistoryEntry,
     FirewallaUsageHistoryInterval,
@@ -61,6 +80,7 @@ from ..models import (
     FirewallaUsageHistorySlot,
     FirewallaUsageHistoryTarget,
     FirewallaUsageHistoryView,
+    FirewallaWanDataPlan,
     FirewallaWanDataUsage,
     FirewallaWanDataUsagePeriod,
     FirewallaWanDataUsageReport,
@@ -71,6 +91,7 @@ from ..models import (
     FirewallaWanEventStatus,
     FirewallaWanInterface,
     FirewallaWanUsageSummary,
+    FirewallaWeakPasswordSummary,
 )
 from ..utils.flow import (
     FlowHostActivity,
@@ -97,8 +118,10 @@ from ..utils.network import (
 )
 from ..utils.values import (
     normalized_bool,
+    normalized_epoch_seconds,
     normalized_float,
     normalized_int,
+    normalized_integral_int,
     normalized_number,
     normalized_string,
 )
@@ -114,6 +137,41 @@ ORPHAN_POLICY_RETAIN_UNAVAILABLE_UNTIL_DESELECTED: Final = (
 )
 _DEFAULT_BOX_NAME: Final = "Firewalla"
 _RAW_MONTHLY_WAN_USAGE_KEY: Final = "monthlyDataUsageOnWans"
+_RAW_WAN_DATA_PLAN_KEY: Final = "dataUsagePlan"
+_RAW_WAN_PLAN_CONFS_KEY: Final = "wanConfs"
+_RAW_WAN_PLAN_ENABLE_KEY: Final = "enable"
+_RAW_WAN_PLAN_TOTAL_KEY: Final = "total"
+_RAW_WAN_PLAN_RESET_DAY_KEY: Final = "date"
+_RAW_DOH_CONFIG_KEY: Final = "dohConfig"
+_RAW_DOH_SELECTED_SERVERS_KEY: Final = "selectedServers"
+_RAW_DOH_KILL_SWITCH_KEY: Final = "killSwitch"
+_RAW_SAFE_SEARCH_CONFIG_KEY: Final = "safeSearchConfig"
+_RAW_SAFE_SEARCH_ON_VALUE: Final = "on"
+_RAW_SAFE_SEARCH_OFF_VALUE: Final = "off"
+_RAW_REMOTE_SUPPORT_KEY: Final = "remoteSupport"
+_RAW_RELEASE_TYPE_KEY: Final = "releaseType"
+_RAW_NO_AUTO_UPGRADE_KEY: Final = "no_auto_upgrade"
+_RAW_WEAK_PASSWORD_SCAN_KEY: Final = "weakPasswordScanResult"
+_RAW_LAST_COMPLETED_SCAN_TS_KEY: Final = "lastCompletedScanTs"
+_RAW_RECENT_BLOCK_STATS_KEY: Final = "recentBlockStatsAggr"
+_RAW_DAILY_INBOUND_BLOCK_STATS_KEY: Final = "dailyInboundBlockStats"
+_RAW_SCAN_KEY: Final = "scan"
+_RAW_UPNP_KEY: Final = "upnp"
+
+#: Cache-miss sentinel for refresh-scoped WAN derivations. It distinguishes
+#: "nothing cached yet" from a cached empty result, so even ``None`` and
+#: ``{}`` payloads cache cleanly and invalidate on a new payload identity.
+_UNSET: Final = object()
+
+#: Refresh-scoped security summaries: weak passwords, last scan instant,
+#: blocked destinations, blocked inbound and UPnP, in getter order.
+_SecuritySummaries = tuple[
+    FirewallaWeakPasswordSummary | None,
+    float | None,
+    FirewallaBlockedDestinationsSummary | None,
+    FirewallaBlockedInboundSummary | None,
+    FirewallaUpnpSummary | None,
+]
 _RAW_WAN_INTERFACE_NAME_KEY: Final = "wan_intf_name"
 _RAW_WAN_INTERFACE_UUID_KEY: Final = "wan_intf_uuid"
 _WEEK_START_MONDAY: Final = 0
@@ -205,6 +263,17 @@ def _interface_port_number(interface_name: str | None) -> int:
 
 
 _MAX_INTERFACE_PORT: Final = 1 << 30
+_MAC_RE: Final = re.compile(r"^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$")
+
+
+def _valid_formatted_mac(value: str | None) -> str | None:
+    """Return a formatted lowercase MAC address if valid, else None."""
+    if not value:
+        return None
+    formatted = dr.format_mac(value.strip())
+    if _MAC_RE.fullmatch(formatted):
+        return formatted
+    return None
 
 
 class FirewallaIntegrationManager(FirewallaBaseManager):
@@ -226,6 +295,28 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         self._network_usage_by_uuid: dict[str, FirewallaNetworkUsageSummary] = {}
         self._top_talkers_by_uuid: dict[str, tuple[FirewallaNetworkTopTalker, ...]] = {}
         self._internet_quality_samples: tuple[FirewallaInternetQualitySample, ...] = ()
+        self._network_names_by_uuid: dict[str, str] | None = None
+        self._network_names_cache_data: FirewallaRuntimeSnapshot | None = None
+        self._booted_at: datetime | None = None
+        self._pre_refresh_booted_at: datetime | None = None
+        self._refresh_uptime_seconds: int | None = None
+        # Refresh-scoped derived indexes (D1). Both caches key on object
+        # identity — the coordinator assigns a fresh init payload per
+        # refresh and the host tuple is replaced on every refresh and
+        # optimistic update — so direct unit tests that assign a new
+        # payload still see fresh values while repeated entity reads
+        # perform zero extra lookups. Strong references are held so an
+        # unrelated object can never reuse an identity out from under us.
+        self._available_wans: tuple[FirewallaWanInterface, ...] | None = None
+        self._available_wans_payload: object = None
+        self._wan_name_index: dict[str, str] | None = None
+        self._wan_name_index_payload: object = _UNSET
+        self._wan_data_plans: tuple[FirewallaWanDataPlan, ...] | None = None
+        self._wan_data_plans_payload: object = _UNSET
+        self._security_cache: _SecuritySummaries | None = None
+        self._security_cache_payload: object = None
+        self._security_cache_hosts: tuple[FirewallaHostRuntime, ...] | None = None
+        self._logged_skipped_macs: set[tuple[str, str]] = set()
 
     def handle_refresh(self, snapshot: FirewallaRuntimeSnapshot) -> None:
         """Shape manager-owned appliance views from one refresh snapshot."""
@@ -269,8 +360,15 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         return self._latest_speed_test
 
     def get_available_wans(self) -> tuple[FirewallaWanInterface, ...]:
-        """Return the available WAN interfaces discovered in the runtime payload."""
-        return tuple(
+        """Return the available WAN interfaces discovered in the runtime payload.
+
+        The inventory parses once per init payload: repeated reads within
+        one refresh return the cached index without rebuilding it.
+        """
+        payload = self.coordinator.last_init_payload or {}
+        if self._available_wans is not None and self._available_wans_payload is payload:
+            return self._available_wans
+        wans = tuple(
             sorted(
                 (
                     FirewallaWanInterface(
@@ -284,6 +382,9 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 key=lambda wan: (wan.name.casefold(), wan.uuid),
             )
         )
+        self._available_wans_payload = payload
+        self._available_wans = wans
+        return wans
 
     def get_networks(self) -> tuple[FirewallaNetwork, ...]:
         """Return the unified network identities discovered in the runtime payload."""
@@ -291,6 +392,43 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         return tuple(
             self._with_usage(network) for network in self._collect_networks(payload)
         )
+
+    def get_network_names_by_uuid(self) -> Mapping[str, str]:
+        """Return a per-refresh mapping of network UUID to display name.
+
+        Built from the runtime payload rather than the Network entities, so
+        VLAN names resolve even when Network entities are disabled.
+        """
+        current_data = self.coordinator.data
+        if (
+            self._network_names_by_uuid is not None
+            and current_data is not None
+            and current_data is self._network_names_cache_data
+        ):
+            return self._network_names_by_uuid
+        names = {network.uuid: network.name for network in self.get_networks()}
+        if current_data is not None:
+            self._network_names_by_uuid = names
+            self._network_names_cache_data = current_data
+        return names
+
+    def _build_wan_name_index(self) -> dict[str, str]:
+        """Build the WAN UUID-to-name index from the current inventory."""
+        return {wan.uuid: wan.name for wan in self.get_available_wans()}
+
+    def _get_wan_name_index(self) -> Mapping[str, str]:
+        """Return the refresh-scoped WAN UUID-to-name index, building it once.
+
+        The index keys on the init payload identity, so repeated entity reads
+        within one refresh share a single dict while a new payload rebuilds.
+        """
+        payload = self.coordinator.last_init_payload
+        if self._wan_name_index_payload is payload and self._wan_name_index is not None:
+            return self._wan_name_index
+        index = self._build_wan_name_index()
+        self._wan_name_index_payload = payload
+        self._wan_name_index = index
+        return index
 
     def get_speed_tests(
         self,
@@ -502,6 +640,510 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             _RAW_MONTHLY_WAN_USAGE_KEY
         )
         return self._build_current_wan_usage_summaries(raw_usage, wan_uuid=wan_uuid)
+
+    def get_wan_data_plans(
+        self,
+        *,
+        wan_uuid: str | None = None,
+    ) -> tuple[FirewallaWanDataPlan, ...]:
+        """Return enabled data plans with a positive total, by UUID join key.
+
+        The full plan tuple builds once per init payload; a UUID filter
+        selects from the cached tuple without rebuilding it.
+        """
+        payload = self.coordinator.last_init_payload
+        if self._wan_data_plans_payload is not payload or self._wan_data_plans is None:
+            raw_plan = (payload or {}).get(_RAW_WAN_DATA_PLAN_KEY)
+            self._wan_data_plans = self._build_wan_data_plans(raw_plan)
+            self._wan_data_plans_payload = payload
+        plans = self._wan_data_plans
+        if wan_uuid is None:
+            return plans
+        return tuple(plan for plan in plans if plan.wan_uuid == wan_uuid)
+
+    def _build_wan_data_plans(
+        self,
+        raw_plan: object,
+    ) -> tuple[FirewallaWanDataPlan, ...]:
+        """Build normalized data plans from the raw ``dataUsagePlan`` branch."""
+        if not isinstance(raw_plan, Mapping):
+            return ()
+        raw_confs = raw_plan.get(_RAW_WAN_PLAN_CONFS_KEY)
+        if not isinstance(raw_confs, Mapping):
+            return ()
+
+        wan_name_by_uuid = self._get_wan_name_index()
+        plans: list[FirewallaWanDataPlan] = []
+        for raw_plan_uuid, raw_conf in raw_confs.items():
+            if not isinstance(raw_plan_uuid, str) or not raw_plan_uuid:
+                continue
+            if not isinstance(raw_conf, Mapping):
+                continue
+            if normalized_bool(raw_conf.get(_RAW_WAN_PLAN_ENABLE_KEY)) is not True:
+                continue
+            # Integral only: a fractional total would truncate into a wrong
+            # cap, so the plan is dropped instead of rounded.
+            total_bytes = normalized_integral_int(raw_conf.get(_RAW_WAN_PLAN_TOTAL_KEY))
+            if total_bytes is None or total_bytes <= 0:
+                continue
+            reset_day = normalized_integral_int(
+                raw_conf.get(_RAW_WAN_PLAN_RESET_DAY_KEY)
+            )
+            if reset_day is not None and not 1 <= reset_day <= 31:
+                reset_day = None
+            plans.append(
+                FirewallaWanDataPlan(
+                    wan_uuid=raw_plan_uuid,
+                    wan_name=wan_name_by_uuid.get(raw_plan_uuid, raw_plan_uuid),
+                    total_bytes=total_bytes,
+                    reset_day=reset_day,
+                )
+            )
+
+        return tuple(
+            sorted(
+                plans,
+                key=lambda plan: (
+                    (plan.wan_name or "").casefold(),
+                    plan.wan_uuid,
+                ),
+            )
+        )
+
+    def get_system_settings(self) -> FirewallaSystemSettings:
+        """Return normalized box-wide settings from the coordinator payload."""
+        payload = self.coordinator.last_init_payload or {}
+        raw_doh_config = payload.get(_RAW_DOH_CONFIG_KEY)
+        raw_kill_switch = (
+            raw_doh_config.get(_RAW_DOH_KILL_SWITCH_KEY)
+            if isinstance(raw_doh_config, Mapping)
+            else None
+        )
+        return FirewallaSystemSettings(
+            doh_servers=self._build_doh_servers(raw_doh_config),
+            doh_kill_switch=self._optional_bool(raw_kill_switch),
+            safe_search=self._build_safe_search(
+                payload.get(_RAW_SAFE_SEARCH_CONFIG_KEY)
+            ),
+            remote_support=self._optional_bool(payload.get(_RAW_REMOTE_SUPPORT_KEY)),
+            release_type=self._optional_string(payload.get(_RAW_RELEASE_TYPE_KEY)),
+            auto_upgrade=self._build_auto_upgrade(
+                payload.get(_RAW_NO_AUTO_UPGRADE_KEY)
+            ),
+        )
+
+    @staticmethod
+    def _build_doh_servers(raw_doh_config: object) -> tuple[str, ...] | None:
+        """Return selected DoH servers, or ``None`` when the branch is absent."""
+        if not isinstance(raw_doh_config, Mapping):
+            return None
+        raw_servers = raw_doh_config.get(_RAW_DOH_SELECTED_SERVERS_KEY)
+        if not isinstance(raw_servers, list):
+            return None
+        return tuple(
+            server
+            for raw_server in raw_servers
+            if (server := normalized_string(raw_server)) is not None
+        )
+
+    @staticmethod
+    def _build_safe_search(raw_config: object) -> dict[str, bool] | None:
+        """Return per-engine safe-search flags, or ``None`` when unusable."""
+        if not isinstance(raw_config, Mapping):
+            return None
+        parsed: dict[str, bool] = {}
+        for raw_engine, raw_value in raw_config.items():
+            engine = normalized_string(raw_engine)
+            if engine is None:
+                continue
+            if isinstance(raw_value, bool):
+                parsed[engine] = raw_value
+                continue
+            if isinstance(raw_value, str):
+                lowered = raw_value.strip().casefold()
+                if lowered == _RAW_SAFE_SEARCH_ON_VALUE:
+                    parsed[engine] = True
+                elif lowered == _RAW_SAFE_SEARCH_OFF_VALUE:
+                    parsed[engine] = False
+        if parsed or not raw_config:
+            return parsed
+        return None
+
+    @staticmethod
+    def _build_auto_upgrade(raw_no_auto_upgrade: object) -> bool | None:
+        """Return whether the box may auto-upgrade, inverse of the raw flag."""
+        no_auto_upgrade = normalized_bool(raw_no_auto_upgrade)
+        if no_auto_upgrade is None:
+            return None
+        return not no_auto_upgrade
+
+    def get_weak_password_summary(self) -> FirewallaWeakPasswordSummary | None:
+        """Return the newest complete weak-password scan summary."""
+        weak, _, _, _, _ = self._security_summaries()
+        return weak
+
+    def get_last_weak_password_scan_at(self) -> float | None:
+        """Return the last completed weak-password scan as epoch seconds."""
+        _, last_scan_at, _, _, _ = self._security_summaries()
+        return last_scan_at
+
+    def get_blocked_destinations_summary(
+        self,
+    ) -> FirewallaBlockedDestinationsSummary | None:
+        """Return the newest-window blocked-destination summary."""
+        _, _, destinations, _, _ = self._security_summaries()
+        return destinations
+
+    def get_blocked_inbound_summary(
+        self,
+    ) -> FirewallaBlockedInboundSummary | None:
+        """Return the newest-window blocked-inbound summary."""
+        _, _, _, inbound, _ = self._security_summaries()
+        return inbound
+
+    def get_upnp_summary(self) -> FirewallaUpnpSummary | None:
+        """Return the enabled UPnP mapping summary from ``scan.upnp``."""
+        _, _, _, _, upnp = self._security_summaries()
+        return upnp
+
+    def _security_summaries(self) -> _SecuritySummaries:
+        """Return the refresh-scoped security summaries, building them once.
+
+        All five summaries build together on the first read per refresh and
+        share one host-MAC/IP lookup: repeated entity reads within the
+        refresh return the cached tuple without rebuilding anything. The
+        cache keys on the init payload and host-tuple identities, so a new
+        payload or host inventory (including optimistic updates, which
+        replace the tuple) rebuilds on the next read.
+        """
+        payload = self.coordinator.last_init_payload or {}
+        host_manager = getattr(self.coordinator, "host_manager", None)
+        hosts = host_manager.get_hosts() if host_manager is not None else None
+        if (
+            self._security_cache is not None
+            and self._security_cache_payload is payload
+            and self._security_cache_hosts is hosts
+        ):
+            return self._security_cache
+        summaries: _SecuritySummaries = (
+            self._build_weak_password_summary(),
+            self._build_last_weak_password_scan_at(),
+            self._build_blocked_destinations_summary(),
+            self._build_blocked_inbound_summary(),
+            self._build_upnp_summary(),
+        )
+        self._security_cache_payload = payload
+        self._security_cache_hosts = hosts
+        self._security_cache = summaries
+        return summaries
+
+    def _build_weak_password_summary(
+        self,
+    ) -> FirewallaWeakPasswordSummary | None:
+        """Build the newest complete weak-password scan summary.
+
+        Finding contents are never inspected: a result row with a nonempty
+        ``result`` list counts as weak and only its host label is kept.
+        """
+        raw_scan = (self.coordinator.last_init_payload or {}).get(
+            _RAW_WEAK_PASSWORD_SCAN_KEY
+        )
+        if not isinstance(raw_scan, Mapping):
+            return None
+        raw_tasks = raw_scan.get("tasks")
+        if not isinstance(raw_tasks, Mapping):
+            return None
+
+        completed_tasks: list[tuple[float, str, Mapping[str, object]]] = []
+        for task_id, task in raw_tasks.items():
+            if not isinstance(task, Mapping):
+                continue
+            if normalized_string(task.get("state")) != "complete":
+                continue
+            ets = self._representable_epoch_seconds(task.get("ets"))
+            ts = self._representable_epoch_seconds(task.get("ts"))
+            sort_epoch = ets if ets is not None else (ts if ts is not None else 0.0)
+            completed_tasks.append((sort_epoch, str(task_id), task))
+        if not completed_tasks:
+            return None
+        _, _, newest_task = max(completed_tasks, key=lambda item: (item[0], item[1]))
+
+        raw_results = newest_task.get("results")
+        if not isinstance(raw_results, list):
+            return None
+
+        host_manager = getattr(self.coordinator, "host_manager", None)
+        host_name_by_ip: dict[str, str] = {}
+        if host_manager is not None:
+            for host in host_manager.get_hosts():
+                if host.ip_address:
+                    host_name_by_ip.setdefault(
+                        host.ip_address, host.host_name or host.mac
+                    )
+
+        hosts_scanned = 0
+        weak_count = 0
+        weak_hosts: list[str] = []
+        for result_entry in raw_results:
+            if not isinstance(result_entry, Mapping):
+                continue
+            hosts_scanned += 1
+            raw_findings = result_entry.get("result")
+            if not isinstance(raw_findings, list) or not raw_findings:
+                continue
+            weak_count += 1
+            raw_host = normalized_string(result_entry.get("host"))
+            if raw_host is None:
+                continue
+            resolved_name: str | None = None
+            if host_manager is not None:
+                matched_host = host_manager.get_host(raw_host)
+                if matched_host is not None:
+                    resolved_name = matched_host.host_name or matched_host.mac
+                else:
+                    resolved_name = host_name_by_ip.get(raw_host)
+            weak_hosts.append(resolved_name or raw_host)
+
+        return FirewallaWeakPasswordSummary(
+            count=weak_count,
+            hosts_scanned=hosts_scanned,
+            weak_hosts=tuple(weak_hosts),
+        )
+
+    def _build_last_weak_password_scan_at(self) -> float | None:
+        """Build the last completed weak-password scan as epoch seconds."""
+        raw_scan = (self.coordinator.last_init_payload or {}).get(
+            _RAW_WEAK_PASSWORD_SCAN_KEY
+        )
+        if not isinstance(raw_scan, Mapping):
+            return None
+        return self._representable_epoch_seconds(
+            raw_scan.get(_RAW_LAST_COMPLETED_SCAN_TS_KEY)
+        )
+
+    @staticmethod
+    def _representable_epoch_seconds(value: object) -> float | None:
+        """Return normalized epoch seconds only if they form a real instant.
+
+        Out-of-range values (``10**18`` and the like) parse numerically but
+        raise ``ValueError``/``OverflowError``/``OSError`` in
+        ``datetime.fromtimestamp`` during attribute construction, so they
+        read as absent instead of crashing the read.
+        """
+        epoch = normalized_epoch_seconds(value)
+        if epoch is None:
+            return None
+        try:
+            datetime.fromtimestamp(epoch, tz=UTC)
+        except (ValueError, OverflowError, OSError):
+            return None
+        return epoch
+
+    @staticmethod
+    def _select_newest_epoch_entry(
+        raw_entries: object,
+    ) -> tuple[float, Mapping[str, object]] | None:
+        """Return ``(ts_seconds, entry)`` for the newest mapping in a list."""
+        if not isinstance(raw_entries, list):
+            return None
+        candidates: list[tuple[float, int, Mapping[str, object]]] = []
+        for idx, raw_entry in enumerate(raw_entries):
+            if not isinstance(raw_entry, Mapping):
+                continue
+            ts = FirewallaIntegrationManager._representable_epoch_seconds(
+                raw_entry.get("ts")
+            )
+            if ts is None:
+                continue
+            candidates.append((ts, idx, raw_entry))
+        if not candidates:
+            return None
+        newest_ts, _, newest_entry = max(
+            candidates, key=lambda item: (item[0], item[1])
+        )
+        return newest_ts, newest_entry
+
+    def _build_blocked_destinations_summary(
+        self,
+    ) -> FirewallaBlockedDestinationsSummary | None:
+        """Build the newest-window blocked-destination summary."""
+        raw_entries = (self.coordinator.last_init_payload or {}).get(
+            _RAW_RECENT_BLOCK_STATS_KEY
+        )
+        newest = self._select_newest_epoch_entry(raw_entries)
+        if newest is None:
+            return None
+        newest_ts, newest_entry = newest
+
+        raw_stats = newest_entry.get("blockStats")
+        if not isinstance(raw_stats, list):
+            return None
+
+        # Integral counters only: a fractional input would be truncated into
+        # a wrong count, so it reads as absent instead. An empty window is a
+        # measured zero, but a nonempty window with no valid destination
+        # counter is unknown rather than zero.
+        saw_valid_destinations = False
+        total_destinations = 0
+        max_host_count: int | None = 0 if not raw_stats else None
+        by_category: dict[str, FirewallaBlockedCategorySummary] = {}
+        for stat in raw_stats:
+            if not isinstance(stat, Mapping):
+                continue
+            dest_cnt = normalized_integral_int(stat.get("destCnt"))
+            valid_dest = dest_cnt if dest_cnt is not None and dest_cnt >= 0 else None
+            if valid_dest is not None:
+                saw_valid_destinations = True
+                total_destinations += valid_dest
+            dev_cnt = normalized_integral_int(stat.get("deviceCnt"))
+            valid_hosts = dev_cnt if dev_cnt is not None and dev_cnt >= 0 else None
+            if valid_hosts is not None:
+                max_host_count = (
+                    valid_hosts
+                    if max_host_count is None
+                    else max(max_host_count, valid_hosts)
+                )
+            category_key = normalized_string(stat.get("key"))
+            if category_key is None:
+                continue
+            existing = by_category.get(category_key)
+            if existing is None:
+                by_category[category_key] = FirewallaBlockedCategorySummary(
+                    destinations=valid_dest,
+                    host_count=valid_hosts,
+                )
+            else:
+                merged_destinations = existing.destinations
+                if valid_dest is not None:
+                    merged_destinations = (
+                        valid_dest
+                        if merged_destinations is None
+                        else merged_destinations + valid_dest
+                    )
+                merged_hosts = existing.host_count
+                if valid_hosts is not None:
+                    merged_hosts = (
+                        valid_hosts
+                        if merged_hosts is None
+                        else max(merged_hosts, valid_hosts)
+                    )
+                by_category[category_key] = FirewallaBlockedCategorySummary(
+                    destinations=merged_destinations,
+                    host_count=merged_hosts,
+                )
+
+        count = (
+            total_destinations if (not raw_stats or saw_valid_destinations) else None
+        )
+        return FirewallaBlockedDestinationsSummary(
+            count=count,
+            host_count=max_host_count,
+            by_category=by_category,
+            window_start=newest_ts,
+        )
+
+    def _build_blocked_inbound_summary(
+        self,
+    ) -> FirewallaBlockedInboundSummary | None:
+        """Build the newest-window blocked-inbound summary."""
+        raw_entries = (self.coordinator.last_init_payload or {}).get(
+            _RAW_DAILY_INBOUND_BLOCK_STATS_KEY
+        )
+        newest = self._select_newest_epoch_entry(raw_entries)
+        if newest is None:
+            return None
+        newest_ts, newest_entry = newest
+
+        raw_records = newest_entry.get("records")
+        if not isinstance(raw_records, list):
+            return None
+
+        saw_valid_counts = False
+        total_count = 0
+        counts_by_region: dict[str, int] = {}
+        for record in raw_records:
+            if not isinstance(record, Mapping):
+                continue
+            cnt = normalized_integral_int(record.get("cnt"))
+            if cnt is None or cnt < 0:
+                continue
+            saw_valid_counts = True
+            total_count += cnt
+            region = normalized_string(record.get("country"))
+            if region is not None:
+                counts_by_region[region] = counts_by_region.get(region, 0) + cnt
+
+        raw_region_cnt = normalized_integral_int(newest_entry.get("countryCnt"))
+        region_count = (
+            raw_region_cnt
+            if raw_region_cnt is not None and raw_region_cnt >= 0
+            else None
+        )
+        top_regions = tuple(
+            FirewallaInboundRegion(region=region, count=count)
+            for region, count in sorted(
+                counts_by_region.items(),
+                key=lambda item: (-item[1], item[0]),
+            )
+        )
+        return FirewallaBlockedInboundSummary(
+            count=total_count if (not raw_records or saw_valid_counts) else None,
+            region_count=region_count,
+            top_regions=top_regions,
+            window_start=newest_ts,
+        )
+
+    def _build_upnp_summary(self) -> FirewallaUpnpSummary | None:
+        """Build the enabled UPnP mapping summary from ``scan.upnp``."""
+        raw_scan = (self.coordinator.last_init_payload or {}).get(_RAW_SCAN_KEY)
+        if not isinstance(raw_scan, Mapping):
+            return None
+        raw_upnp = raw_scan.get(_RAW_UPNP_KEY)
+        if not isinstance(raw_upnp, list):
+            return None
+
+        enabled_count = 0
+        mappings: list[FirewallaUpnpMapping] = []
+        for entry in raw_upnp:
+            if not isinstance(entry, Mapping):
+                continue
+            if normalized_bool(entry.get("enabled")) is not True:
+                continue
+            enabled_count += 1
+            raw_public = entry.get("public")
+            raw_private = entry.get("private")
+            public_port = (
+                normalized_integral_int(raw_public.get("port"))
+                if isinstance(raw_public, Mapping)
+                else None
+            )
+            private_port = (
+                normalized_integral_int(raw_private.get("port"))
+                if isinstance(raw_private, Mapping)
+                else None
+            )
+            private_ip = (
+                (
+                    normalized_string(raw_private.get("host"))
+                    or normalized_string(raw_private.get("ip"))
+                )
+                if isinstance(raw_private, Mapping)
+                else None
+            )
+            mappings.append(
+                FirewallaUpnpMapping(
+                    protocol=normalized_string(entry.get("protocol")),
+                    public_port=public_port,
+                    private_ip=private_ip,
+                    private_port=private_port,
+                    description=normalized_string(entry.get("description")),
+                )
+            )
+
+        return FirewallaUpnpSummary(
+            count=enabled_count,
+            mappings=tuple(mappings),
+        )
 
     async def async_get_wan_usage_reports(
         self,
@@ -890,11 +1532,128 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
 
         return " ".join(part.capitalize() for part in model.split())
 
+    def get_system_ports(self) -> dict[str, FirewallaSystemPortState]:
+        """Return normalized physical Ethernet port states from nicStates."""
+        raw_nic_states = (self.coordinator.last_init_payload or {}).get("nicStates")
+        if not isinstance(raw_nic_states, dict):
+            return {}
+
+        ports: dict[str, FirewallaSystemPortState] = {}
+        for port_name in sorted(
+            name for name in raw_nic_states if isinstance(name, str) and name
+        ):
+            raw_state = raw_nic_states[port_name]
+            if not isinstance(raw_state, dict):
+                continue
+            carrier = raw_state.get("carrier")
+            connected = isinstance(carrier, str) and carrier.strip() == "1"
+            parsed_speed = normalized_integral_int(raw_state.get("speed"))
+            speed_mbps = (
+                parsed_speed if parsed_speed is not None and parsed_speed > 0 else None
+            )
+            raw_address = raw_state.get("address")
+            mac = raw_address if isinstance(raw_address, str) else None
+            parsed_drops = normalized_integral_int(raw_state.get("linkDown"))
+            link_drops = (
+                parsed_drops if parsed_drops is not None and parsed_drops >= 0 else None
+            )
+            error_parts = [
+                value
+                for key in ("rxError", "txError", "crcError")
+                if (value := normalized_integral_int(raw_state.get(key))) is not None
+                and value >= 0
+            ]
+            errors = sum(error_parts) if len(error_parts) == 3 else None
+            ports[port_name] = FirewallaSystemPortState(
+                port=port_name,
+                connected=connected,
+                speed_mbps=speed_mbps,
+                duplex=normalized_string(raw_state.get("duplex")),
+                mac=mac,
+                link_drops=link_drops,
+                errors=errors,
+            )
+        return ports
+
+    @staticmethod
+    def _boot_candidate(
+        uptime_seconds: int | None, reference_at: datetime
+    ) -> datetime | None:
+        """Return the minute-rounded boot instant for one uptime sample."""
+        if uptime_seconds is None or uptime_seconds < 0:
+            return None
+        boot_epoch = reference_at.timestamp() - uptime_seconds
+        if boot_epoch <= 0:
+            return None
+        rounded_epoch = round(boot_epoch / 60) * 60
+        try:
+            return datetime.fromtimestamp(rounded_epoch, tz=UTC)
+        except (OverflowError, OSError, ValueError):
+            return None
+
+    @staticmethod
+    def _stabilize_booted_at(
+        candidate: datetime | None, previous: datetime | None
+    ) -> datetime | None:
+        """Hold the previous instant when the candidate jitters by <= 60s."""
+        if (
+            candidate is not None
+            and previous is not None
+            and abs((candidate - previous).total_seconds()) <= 60
+        ):
+            return previous
+        return candidate
+
+    def _build_booted_at(
+        self, uptime_seconds: int | None, reference_at: datetime | None = None
+    ) -> datetime | None:
+        """Stabilize the box boot time once per refresh, rounded to the minute.
+
+        Uses the refresh time minus valid uptime. The previous valid
+        instant is held when a new candidate jitters by at most 60 seconds so
+        the published time does not flap between polls; missing or invalid
+        uptime resets the hold. Entity properties only read the result.
+        """
+        if reference_at is None:
+            reference_at = dt_util.utcnow()
+        self._booted_at = self._stabilize_booted_at(
+            self._boot_candidate(uptime_seconds, reference_at), self._booted_at
+        )
+        return self._booted_at
+
+    def finalize_booted_at(self, completed_at: datetime) -> datetime | None:
+        """Restabilize the boot instant from the completed refresh timestamp.
+
+        The coordinator calls this once per successful refresh after the async
+        network refreshes complete, so the published instant reflects when the
+        refresh finished rather than when shaping started. The jitter hold and
+        reset apply against the pre-refresh baseline, so the baseline advances
+        exactly once per refresh. Entity properties only read the result.
+        """
+        finalized = self._stabilize_booted_at(
+            self._boot_candidate(self._refresh_uptime_seconds, completed_at),
+            self._pre_refresh_booted_at,
+        )
+        self._booted_at = finalized
+        if self._system_status is not None:
+            self._system_status.booted_at = finalized
+        return finalized
+
     def _build_system_status(
         self, appliance_runtime: FirewallaApplianceRuntimeInput
     ) -> FirewallaSystemStatus:
         """Shape the appliance status view from protocol-facing input."""
+        self._pre_refresh_booted_at = self._booted_at
+        self._refresh_uptime_seconds = appliance_runtime.uptime_seconds
         wan_ip, wan_ips = self._build_wan_ips()
+        fan_speed_rpm = appliance_runtime.fan_speed_rpm
+        if fan_speed_rpm is None:
+            raw_fan_speed = (self.coordinator.last_init_payload or {}).get("fanSpeed")
+            parsed_fan_speed = normalized_integral_int(raw_fan_speed)
+            if parsed_fan_speed is not None and parsed_fan_speed >= 0:
+                fan_speed_rpm = parsed_fan_speed
+        elif fan_speed_rpm < 0:
+            fan_speed_rpm = None
         return FirewallaSystemStatus(
             booting_complete=appliance_runtime.booting_complete,
             box_image_codename=appliance_runtime.dist_codename,
@@ -910,6 +1669,8 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             memory_usage_percent=self._build_memory_usage_percent(appliance_runtime),
             memory_free_mb=self._build_memory_free_mb(appliance_runtime),
             uptime_seconds=appliance_runtime.uptime_seconds,
+            fan_speed_rpm=fan_speed_rpm,
+            booted_at=self._build_booted_at(appliance_runtime.uptime_seconds),
             disk_usage_percent_by_mount=self._build_disk_usage_percent_by_mount(
                 appliance_runtime.disk_usages
             ),
@@ -1532,7 +2293,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         if not isinstance(raw_usage, dict):
             return ()
 
-        wan_name_by_uuid = {wan.uuid: wan.name for wan in self.get_available_wans()}
+        wan_name_by_uuid = self._get_wan_name_index()
         summaries: list[FirewallaWanUsageSummary] = []
         for raw_wan_uuid, raw_period in raw_usage.items():
             if not isinstance(raw_wan_uuid, str) or not raw_wan_uuid:
@@ -2493,19 +3254,96 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             return host.host_name
         return f"{_TRACKED_CLIENT_DEVICE_NAME_PREFIX} {dr.format_mac(mac)}"
 
+    def _is_entry_owned_identifiers(self, identifiers: set[tuple[str, str]]) -> bool:
+        """Return whether a device's identifiers belong to this config entry."""
+        primary_identifier = self.build_primary_device_identifier()
+        entry_key = primary_identifier[1]
+        tracked_client_prefix = f"{entry_key}_tracked_client_"
+        ap_prefix = f"{entry_key}_ap_"
+        return any(
+            identifier == primary_identifier
+            or (
+                identifier[0] == DOMAIN
+                and (
+                    identifier[1].startswith(tracked_client_prefix)
+                    or identifier[1].startswith(ap_prefix)
+                )
+            )
+            for identifier in identifiers
+        )
+
     def build_tracked_client_device_info(
         self, mac: str, host: FirewallaHostRuntime | None
     ) -> DeviceInfo:
         """Build the device info identity for one tracked client."""
         formatted_mac = dr.format_mac(mac)
+        identifier = self.build_tracked_client_device_identifier(mac)
+        name = self._build_tracked_client_device_name(mac, host)
+        connection = (dr.CONNECTION_NETWORK_MAC, formatted_mac)
+        device_registry = dr.async_get(self.coordinator.hass)
+        own_device = async_get_entry_device(
+            device_registry, identifier, self.entry.entry_id
+        )
+        other = find_other_device_with_connection(
+            device_registry,
+            connection,
+            own_device.id if own_device is not None else "",
+            config_entry_id=self.entry.entry_id,
+        )
+        if other is not None:
+            return DeviceInfo(
+                identifiers={identifier},
+                manufacturer=MANUFACTURER,
+                model=_TRACKED_CLIENT_DEVICE_MODEL,
+                name=name,
+                serial_number=formatted_mac,
+            )
         return DeviceInfo(
-            identifiers={self.build_tracked_client_device_identifier(mac)},
-            connections={(dr.CONNECTION_NETWORK_MAC, formatted_mac)},
+            identifiers={identifier},
+            connections={connection},
             manufacturer=MANUFACTURER,
             model=_TRACKED_CLIENT_DEVICE_MODEL,
-            name=self._build_tracked_client_device_name(mac, host),
+            name=name,
             serial_number=formatted_mac,
         )
+
+    def get_attached_auto_tracker_device(self, mac: str) -> dr.DeviceEntry | None:
+        """Return the entry-owned device an automatic tracker is already linked to."""
+        hass = self.coordinator.hass
+        entity_registry = er.async_get(hass)
+        device_registry = dr.async_get(hass)
+        unique_id = self.build_entity_unique_id(
+            object_id=mac, suffix=ENTITY_SUFFIX_DEVICE_TRACKER
+        )
+        entity_id = entity_registry.async_get_entity_id(
+            PLATFORM_DEVICE_TRACKER, DOMAIN, unique_id
+        )
+        if (
+            entity_id is None
+            or (entity_entry := entity_registry.async_get(entity_id)) is None
+            or entity_entry.device_id is None
+        ):
+            return None
+        attached_device = device_registry.async_get(entity_entry.device_id)
+        if isinstance(attached_device, dr.DeviceEntry) and device_belongs_to_entry(
+            attached_device, self.entry.entry_id
+        ):
+            return attached_device
+        return None
+
+    def build_auto_tracker_device_info(self, mac: str) -> DeviceInfo:
+        """Build device info for an automatic tracker.
+
+        Preserves any pre-existing entry-owned device link on HA 2026.12+,
+        otherwise returns an empty DeviceInfo so no new device is created.
+        """
+        attached_device = self.get_attached_auto_tracker_device(mac)
+        if attached_device is not None:
+            if attached_device.identifiers:
+                return DeviceInfo(identifiers=attached_device.identifiers)
+            if attached_device.connections:
+                return DeviceInfo(connections=attached_device.connections)
+        return DeviceInfo()
 
     def async_ensure_primary_device(self) -> dr.DeviceEntry:
         """Ensure the primary Firewalla device exists in the device registry."""
@@ -2518,6 +3356,67 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             name=system_info.name,
             serial_number=system_info.serial_number,
             sw_version=system_info.software_version,
+        )
+
+    def async_reconcile_primary_device_macs(
+        self,
+        router_device: dr.DeviceEntry | None = None,
+    ) -> None:
+        """Ensure the primary Firewalla device carries its physical port MACs.
+
+        On the single-entry device model (Home Assistant 2026.10+), connections
+        are unique per config entry, so adding physical port MACs cannot merge
+        with or collide against another integration's device. On older
+        multi-entry Core, keep existing behavior untouched.
+        """
+        if not hasattr(dr.DeviceEntry, "config_entry_id"):
+            return
+
+        if router_device is None:
+            router_device = self.async_ensure_primary_device()
+
+        candidate_connections: set[tuple[str, str]] = set()
+        for port_state in self.get_system_ports().values():
+            formatted_mac = _valid_formatted_mac(port_state.mac)
+            if formatted_mac is not None:
+                candidate_connections.add((dr.CONNECTION_NETWORK_MAC, formatted_mac))
+
+        missing_connections = candidate_connections - router_device.connections
+        if not missing_connections:
+            self._prune_logged_skipped_macs("primary", set())
+            return
+
+        device_registry = dr.async_get(self.coordinator.hass)
+        connections_to_add: set[tuple[str, str]] = set()
+        active_primary_keys: set[tuple[str, str]] = set()
+        for connection in sorted(missing_connections):
+            existing = find_other_device_with_connection(
+                device_registry,
+                connection,
+                router_device.id,
+                config_entry_id=self.entry.entry_id,
+            )
+            if existing is not None:
+                mac = connection[1]
+                key = ("primary", mac)
+                active_primary_keys.add(key)
+                if key not in self._logged_skipped_macs:
+                    self._logged_skipped_macs.add(key)
+                    LOGGER.debug(
+                        "Skipping MAC connection for primary Firewalla device; "
+                        "already owned by another device"
+                    )
+                continue
+            connections_to_add.add(connection)
+
+        self._prune_logged_skipped_macs("primary", active_primary_keys)
+
+        if not connections_to_add:
+            return
+
+        device_registry.async_update_device(
+            router_device.id,
+            new_connections={*router_device.connections, *connections_to_add},
         )
 
     def async_reconcile_tracked_client_devices(
@@ -2560,6 +3459,8 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                     ),
                 )
 
+        entry_key = self.entry.unique_id or self.entry.data[CONF_LICENSE]
+        tracked_client_prefix = f"{entry_key}_tracked_client_"
         for device in dr.async_entries_for_config_entry(
             device_registry, self.entry.entry_id
         ):
@@ -2569,15 +3470,20 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 identifier in expected_identifiers for identifier in device.identifiers
             ):
                 continue
-            if any(
+            # Only prune tracked-client devices owned by this reconciler;
+            # AP/switch devices belong to the AP reconciler and any foreign
+            # device linked via ScannerEntity is never touched here.
+            if not any(
                 identifier[0] == DOMAIN
-                and identifier[1].startswith(
-                    f"{self.entry.unique_id or self.entry.data[CONF_LICENSE]}_ap_"
-                )
+                and identifier[1].startswith(tracked_client_prefix)
                 for identifier in device.identifiers
             ):
                 continue
-            device_registry.async_remove_device(device.id)
+            async_remove_entry_device(
+                device_registry,
+                device.id,
+                self.entry.entry_id,
+            )
 
     def build_ap_device_identifier(self, asset_id: str) -> tuple[str, str]:
         """Build the stable identifier for one AP7 access-point device."""
@@ -2595,16 +3501,38 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             return ap.name
         return f"AP {dr.format_mac(ap.asset_id)}"
 
+    def _prune_logged_skipped_macs(
+        self, scope: str, active_keys: set[tuple[str, str]]
+    ) -> None:
+        """Drop resolved collision keys for ``scope`` without touching others."""
+        self._logged_skipped_macs = {
+            key
+            for key in self._logged_skipped_macs
+            if key[0] != scope or key in active_keys
+        }
+
     def async_reconcile_ap_devices(
         self,
         access_points: tuple[FirewallaAccessPoint, ...],
+        *,
+        prune: bool = True,
     ) -> None:
-        """Create, update, and prune AP7 access-point devices."""
+        """Create, update, and optionally prune AP7 access-point devices.
+
+        AP and switch MACs join their device through guarded reconciliation
+        only, never through entity ``device_info``: a connection already
+        claimed by another device is skipped, never stolen, merged or
+        reassigned.
+        """
         device_registry = dr.async_get(self.coordinator.hass)
         router_device = self.async_ensure_primary_device()
+        self.async_reconcile_primary_device_macs(router_device)
         expected_identifiers = {
             self.build_ap_device_identifier(ap.asset_id) for ap in access_points
         }
+
+        wireless_manager = self.coordinator.wireless_manager
+        active_asset_keys: set[tuple[str, str]] = set()
 
         for ap in access_points:
             device_name = self._build_ap_device_name(ap)
@@ -2621,7 +3549,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             )
 
             if device.name_by_user is None and device.name != device_name:
-                device_registry.async_update_device(
+                updated_device = device_registry.async_update_device(
                     device.id,
                     name=device_name,
                     manufacturer=MANUFACTURER,
@@ -2631,12 +3559,59 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                         router_device.id, self.build_primary_device_identifier()
                     ),
                 )
+                if updated_device is not None:
+                    device = updated_device
 
-        # Prune devices not owned by this reconciler. Each device family
-        # (tracked-client, AP) must explicitly skip the others to avoid
-        # cross-family removal. If a new device family is added, both
-        # prune loops (here and in async_reconcile_tracked_client_devices)
-        # must be updated to skip it.
+            asset_mac = _valid_formatted_mac(ap.asset_id)
+            if (
+                asset_mac is None
+                and wireless_manager is not None
+                and (live := wireless_manager.get_access_point_live(ap.asset_id))
+                is not None
+            ):
+                asset_mac = _valid_formatted_mac(live.mac)
+
+            if asset_mac is not None:
+                connection = (dr.CONNECTION_NETWORK_MAC, asset_mac)
+                if connection not in device.connections:
+                    existing = find_other_device_with_connection(
+                        device_registry,
+                        connection,
+                        device.id,
+                        config_entry_id=self.entry.entry_id,
+                    )
+                    if existing is not None:
+                        key = ("asset", asset_mac)
+                        active_asset_keys.add(key)
+                        if key not in self._logged_skipped_macs:
+                            self._logged_skipped_macs.add(key)
+                            LOGGER.debug(
+                                "Skipping MAC connection for Firewalla asset; "
+                                "already owned by another device"
+                            )
+                    else:
+                        device_registry.async_update_device(
+                            device.id,
+                            new_connections={*device.connections, connection},
+                        )
+
+        self._prune_logged_skipped_macs("asset", active_asset_keys)
+
+        if not prune:
+            return
+
+        # Only prune AP/switch devices owned by this entry; leave the primary
+        # box device, tracked-client devices, and any foreign devices
+        # untouched. Without a confirmed APC asset inventory nothing is
+        # pruned: an absent asset may be a degraded payload rather than a
+        # retirement.
+        if (
+            wireless_manager is None
+            or not wireless_manager.has_authoritative_apc_assets
+        ):
+            return
+        entry_key = self.entry.unique_id or self.entry.data[CONF_LICENSE]
+        ap_prefix = f"{entry_key}_ap_"
         for device in dr.async_entries_for_config_entry(
             device_registry, self.entry.entry_id
         ):
@@ -2646,15 +3621,16 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 identifier in expected_identifiers for identifier in device.identifiers
             ):
                 continue
-            entry_key = self.entry.unique_id or self.entry.data[CONF_LICENSE]
-            tracked_client_prefix = f"{entry_key}_tracked_client_"
-            if any(
-                identifier[0] == DOMAIN
-                and identifier[1].startswith(tracked_client_prefix)
+            if not any(
+                identifier[0] == DOMAIN and identifier[1].startswith(ap_prefix)
                 for identifier in device.identifiers
             ):
                 continue
-            device_registry.async_remove_device(device.id)
+            async_remove_entry_device(
+                device_registry,
+                device.id,
+                self.entry.entry_id,
+            )
 
     def build_entity_unique_id(self, *, object_id: str, suffix: str) -> str:
         """Build a multi-instance-safe unique ID for one entity surface."""
@@ -2690,9 +3666,29 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             entity_registry.async_remove(entity_entry.entity_id)
 
     async def async_reconcile_device_tracker_entities(
-        self, selected_macs: tuple[str, ...]
+        self,
+        selected_macs: tuple[str, ...],
+        *,
+        wifi_client_trackers_enabled: bool = False,
+        wired_client_trackers_enabled: bool = False,
+        known_host_macs: frozenset[str] = frozenset(),
+        wifi_station_macs: frozenset[str] = frozenset(),
     ) -> None:
-        """Remove stale and re-enable integration-disabled tracker entities."""
+        """Reconcile picked and automatic Wi-Fi/wired device tracker registry entries.
+
+        Unpicked trackers are kept per D17:
+        - Wi-Fi on: keep when MAC is in ``known_host_macs``.
+        - Wi-Fi off, wired on: keep when MAC is in ``known_host_macs`` and not in
+          ``wifi_station_macs`` (so former Wi-Fi auto trackers still prune).
+        - Both off: remove all unpicked trackers.
+
+        When an automatic tracker is removed and no entity from this config
+        entry remains on its device, this entry is removed from that device
+        (skipping primary, AP/switch, and tracked-client devices). On Home
+        Assistant 2026.10+ (single config entry per device), removing the sole
+        owner deletes the MAC-only device; on older multi-entry versions, only
+        this entry's link is removed and other entries stay intact.
+        """
         entity_registry = er.async_get(self.coordinator.hass)
         expected_unique_ids = {
             self.build_entity_unique_id(
@@ -2701,6 +3697,19 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             )
             for mac in selected_macs
         }
+        prefix = f"{self.entry.entry_id}_"
+        suffix = f"_{ENTITY_SUFFIX_DEVICE_TRACKER}"
+        removed_device_ids: set[str] = set()
+        auto_trackers_enabled = (
+            wifi_client_trackers_enabled or wired_client_trackers_enabled
+        )
+        empty_inventory_skip = auto_trackers_enabled and not known_host_macs
+        if empty_inventory_skip:
+            LOGGER.debug(
+                "Skipping stale automatic device tracker cleanup for entry %s "
+                "because host inventory is empty",
+                self.entry.entry_id,
+            )
 
         for entity_entry in er.async_entries_for_config_entry(
             entity_registry,
@@ -2711,16 +3720,66 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 or entity_entry.platform != DOMAIN
             ):
                 continue
-            if not entity_entry.unique_id.endswith(f"_{ENTITY_SUFFIX_DEVICE_TRACKER}"):
+            if not entity_entry.unique_id.endswith(suffix):
                 continue
             if entity_entry.unique_id in expected_unique_ids:
                 if entity_entry.disabled_by == RegistryEntryDisabler.INTEGRATION:
                     entity_registry.async_update_entity(
                         entity_entry.entity_id, disabled_by=None
                     )
+                if entity_entry.hidden_by == RegistryEntryHider.INTEGRATION:
+                    entity_registry.async_update_entity(
+                        entity_entry.entity_id, hidden_by=None
+                    )
                 continue
 
+            if empty_inventory_skip:
+                continue
+
+            entry_mac = (
+                entity_entry.unique_id[len(prefix) : -len(suffix)]
+                if entity_entry.unique_id.startswith(prefix)
+                else ""
+            )
+            formatted_mac = dr.format_mac(entry_mac) if entry_mac else ""
+            if wifi_client_trackers_enabled and formatted_mac in known_host_macs:
+                continue
+            if (
+                wired_client_trackers_enabled
+                and not wifi_client_trackers_enabled
+                and formatted_mac in known_host_macs
+                and formatted_mac not in wifi_station_macs
+            ):
+                continue
+
+            if entity_entry.device_id is not None:
+                removed_device_ids.add(entity_entry.device_id)
             entity_registry.async_remove(entity_entry.entity_id)
+
+        if removed_device_ids:
+            device_registry = dr.async_get(self.coordinator.hass)
+            for device_id in removed_device_ids:
+                device = device_registry.async_get(device_id)
+                if device is None or not device_belongs_to_entry(
+                    device, self.entry.entry_id
+                ):
+                    continue
+                if self._is_entry_owned_identifiers(device.identifiers):
+                    continue
+                has_remaining_entry_entity = any(
+                    remaining.config_entry_id == self.entry.entry_id
+                    for remaining in er.async_entries_for_device(
+                        entity_registry,
+                        device.id,
+                        include_disabled_entities=True,
+                    )
+                )
+                if not has_remaining_entry_entity:
+                    async_remove_entry_device(
+                        device_registry,
+                        device.id,
+                        self.entry.entry_id,
+                    )
 
     async def async_reconcile_speed_test_sensor_entities(
         self, wan_uuids: tuple[str, ...]
@@ -2755,9 +3814,20 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             entity_registry.async_remove(entity_entry.entity_id)
 
     async def async_reconcile_ap_entities(self, asset_ids: tuple[str, ...]) -> None:
-        """Retain only AP status and Health entities; remove stale AP entries."""
-        entity_registry = er.async_get(self.coordinator.hass)
+        """Retain only AP status and Health entities; remove stale AP entries.
+
+        Like every other destructive reconcile, pruning runs only against a
+        confirmed inventory: without authoritative APC assets an absent asset
+        may be a degraded payload rather than a retirement, so nothing is
+        deleted. A real authoritative empty inventory still prunes.
+        """
         wireless_manager = self.coordinator.wireless_manager
+        if (
+            wireless_manager is None
+            or not wireless_manager.has_authoritative_apc_assets
+        ):
+            return
+        entity_registry = er.async_get(self.coordinator.hass)
         expected_unique_ids: set[str] = set()
         for asset_id in asset_ids:
             expected_unique_ids.add(
@@ -2784,12 +3854,71 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         ):
             if entity_entry.platform != DOMAIN:
                 continue
-            if "_ap_" not in entity_entry.unique_id:
+            if not entity_entry.unique_id.startswith(f"{self.entry.entry_id}_ap_"):
                 continue
             if entity_entry.unique_id in expected_unique_ids:
                 continue
 
             entity_registry.async_remove(entity_entry.entity_id)
+
+    async def async_reconcile_switch_health_entities(self) -> None:
+        """Retain Switch Health entities for configured switches; prune retired.
+
+        Pruning runs only against a confirmed inventory: without authoritative
+        APC assets nothing is deleted. A registered Switch Health survives
+        while its switch stays configured, even with a missing model or
+        without live data; only an asset confirmed absent from an
+        authoritative inventory, or confirmed to be a non-switch AP model,
+        loses its health entity. The scope stays tight to this entry's
+        switch health rows so rule and SSID switches are never touched.
+        """
+        wireless_manager = self.coordinator.wireless_manager
+        if (
+            wireless_manager is None
+            or not wireless_manager.has_authoritative_apc_assets
+        ):
+            return
+        entity_registry = er.async_get(self.coordinator.hass)
+        access_points = {ap.asset_id: ap for ap in wireless_manager.get_access_points()}
+        expected_unique_ids = {
+            self.build_entity_unique_id(
+                object_id=f"switch_{asset_id}_health",
+                suffix=ENTITY_SUFFIX_BINARY_SENSOR,
+            )
+            for asset_id, ap in access_points.items()
+            if wireless_manager.is_switch(asset_id) or ap.model is None
+        }
+
+        for entity_entry in er.async_entries_for_config_entry(
+            entity_registry,
+            self.entry.entry_id,
+        ):
+            if (
+                entity_entry.domain != PLATFORM_BINARY_SENSOR
+                or entity_entry.platform != DOMAIN
+            ):
+                continue
+            if not entity_entry.unique_id.startswith(f"{self.entry.entry_id}_switch_"):
+                continue
+            if not entity_entry.unique_id.endswith(
+                f"_health_{ENTITY_SUFFIX_BINARY_SENSOR}"
+            ):
+                continue
+            if entity_entry.unique_id in expected_unique_ids:
+                continue
+            asset_id = entity_entry.unique_id[
+                len(f"{self.entry.entry_id}_switch_") : -len(
+                    f"_health_{ENTITY_SUFFIX_BINARY_SENSOR}"
+                )
+            ]
+            if asset_id not in access_points:
+                # Confirmed absent from an authoritative inventory.
+                entity_registry.async_remove(entity_entry.entity_id)
+                continue
+            model = access_points[asset_id].model
+            if isinstance(model, str) and model.lower().startswith("fwap"):
+                # Confirmed to be a non-switch AP model.
+                entity_registry.async_remove(entity_entry.entity_id)
 
     async def async_reconcile_ssid_entities(
         self, profile_uuids: tuple[str, ...]
@@ -2816,7 +3945,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
         ):
             if entity_entry.platform != DOMAIN:
                 continue
-            if "_ssid_" not in entity_entry.unique_id:
+            if not entity_entry.unique_id.startswith(f"{self.entry.entry_id}_ssid_"):
                 continue
             if entity_entry.unique_id in expected_unique_ids:
                 continue
@@ -2847,7 +3976,7 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
                 continue
             if not entity_entry.unique_id.endswith(f"_{ENTITY_SUFFIX_BINARY_SENSOR}"):
                 continue
-            if "_network_" not in entity_entry.unique_id:
+            if not entity_entry.unique_id.startswith(f"{self.entry.entry_id}_network_"):
                 continue
             if entity_entry.unique_id in expected_unique_ids:
                 continue

@@ -370,6 +370,130 @@ def _sensitive_snapshot() -> FirewallaRuntimeSnapshot:
     )
 
 
+async def test_get_config_entry_diagnostics_omits_task_branches(
+    hass: HomeAssistant,
+) -> None:
+    """Test populated usage, plan, security and UPnP branches never leak.
+
+    The Task 6/7 init branches carry household labels (weak hosts, block
+    categories, regions, mapping endpoints, DoH resolvers, discovery
+    timestamps). They are omitted from diagnostics rather than redacted by
+    pattern, so recognizable synthetic sentinels must not survive anywhere
+    in the serialized payload.
+    """
+    sentinels = (
+        "SENTINEL-WEAK-HOST-7f3a",
+        "SENTINEL-CATEGORY-7f3a",
+        "SENTINEL-REGION-7f3a",
+        "SENTINEL-MAPPING-7f3a.example.net",
+        "SENTINEL-DOH-7f3a.example.net",
+        "SENTINEL-PLAN-7f3a",
+    )
+    entry = cast(
+        FirewallaConfigEntry,
+        SimpleNamespace(
+            domain=DOMAIN,
+            title="Firewalla",
+            data={CONF_LICENSE: "license-123"},
+            options={},
+            runtime_data=SimpleNamespace(
+                coordinator=SimpleNamespace(
+                    data=_sensitive_snapshot(),
+                    last_init_payload={
+                        "hosts": [
+                            {
+                                "mac": "AA:BB:CC:DD:EE:01",
+                                "firstFound": 1774285999.0,
+                                "lastActive": 1774285600.0,
+                            }
+                        ],
+                        "monthlyDataUsageOnWans": {
+                            "SENTINEL-PLAN-7f3a": {
+                                "totalDownload": 10,
+                                "totalUpload": 5,
+                            }
+                        },
+                        "dataUsagePlan": {
+                            "wanConfs": {
+                                "wan-1": {
+                                    "enable": True,
+                                    "total": 100,
+                                    "date": 1,
+                                }
+                            }
+                        },
+                        "dohConfig": {
+                            "selectedServers": ["SENTINEL-DOH-7f3a.example.net"]
+                        },
+                        "weakPasswordScanResult": {
+                            "lastCompletedScanTs": 1774287000,
+                            "tasks": {
+                                "task-1": {
+                                    "state": "complete",
+                                    "ets": 100,
+                                    "results": [
+                                        {
+                                            "host": "SENTINEL-WEAK-HOST-7f3a",
+                                            "result": [{"user": "root"}],
+                                        }
+                                    ],
+                                }
+                            },
+                        },
+                        "recentBlockStatsAggr": [
+                            {
+                                "ts": 1774285600,
+                                "blockStats": [
+                                    {
+                                        "key": "SENTINEL-CATEGORY-7f3a",
+                                        "destCnt": 3,
+                                        "deviceCnt": 1,
+                                    }
+                                ],
+                            }
+                        ],
+                        "dailyInboundBlockStats": [
+                            {
+                                "ts": 1774285600,
+                                "countryCnt": 1,
+                                "records": [
+                                    {
+                                        "country": "SENTINEL-REGION-7f3a",
+                                        "cnt": 3,
+                                    }
+                                ],
+                            }
+                        ],
+                        "scan": {
+                            "upnp": [
+                                {
+                                    "enabled": True,
+                                    "protocol": "TCP",
+                                    "public": {"port": 8080},
+                                    "private": {
+                                        "host": "SENTINEL-MAPPING-7f3a.example.net",
+                                        "port": 80,
+                                    },
+                                    "description": "SENTINEL-MAPPING-7f3a",
+                                }
+                            ]
+                        },
+                    },
+                )
+            ),
+        ),
+    )
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+    serialized = json.dumps(diagnostics, default=str)
+
+    leaked = [value for value in sentinels if value in serialized]
+    assert leaked == [], f"identifying values published in diagnostics: {leaked}"
+    # The host discovery timestamp is a numeric fingerprint, not a string,
+    # so it needs its own absence check end to end.
+    assert "1774285999.0" not in serialized
+
+
 async def test_get_config_entry_diagnostics_leaks_no_identifying_value(
     hass: HomeAssistant,
 ) -> None:
@@ -626,6 +750,61 @@ def _reachable_string_fields(root: type) -> dict[str, type]:
                     if dataclasses.is_dataclass(inner):
                         pending.append(inner)
     return found
+
+
+def test_snapshot_masks_first_found_and_doh_servers() -> None:
+    """Test host-discovery timestamps and DoH endpoints are masked by key.
+
+    Neither is caught by a scalar pattern (numeric timestamps, public resolver
+    domains), so the identifying-key set is what catches them. Masked without
+    breaking the `last_active` telemetry the leak test asserts on.
+    """
+    snapshot = {
+        "first_found": 1774285600.0,
+        "firstfound": 1774285600,
+        "doh_servers": ["dns.quad9.net", "dns10.quad9.net"],
+        "last_active": 1774285600.0,
+    }
+
+    redacted = redact_runtime_snapshot(snapshot)
+
+    assert redacted["first_found"] == "**REDACTED**"
+    assert redacted["firstfound"] == "**REDACTED**"
+    assert redacted["doh_servers"] == "**REDACTED**"
+    assert redacted["last_active"] == 1774285600.0
+
+    serialized = json.dumps(redacted)
+    assert "dns.quad9.net" not in serialized
+    assert "dns10.quad9.net" not in serialized
+
+    # The string-field guard treats these keys as redacted-by-key, so a new
+    # snapshot field with a similar shape fails there instead of leaking.
+    assert redact_runtime_snapshot({"first_found": "canary.example.com"}) == {
+        "first_found": "**REDACTED**"
+    }
+    assert redact_runtime_snapshot({"doh_servers": "canary.example.com"}) == {
+        "doh_servers": "**REDACTED**"
+    }
+
+
+def test_sentinels_survive_neither_snapshot_path() -> None:
+    """Test recognizable synthetic sentinels never survive snapshot diagnostics."""
+    snapshot = {
+        "first_found": "SENTINEL-FIRST-FOUND-7f3a",
+        "doh_servers": ["SENTINEL-DOH-7f3a.example.net"],
+        "device_name": "SENTINEL-DEVICE-7f3a",
+        "note": "sentinel-7f3a@example.com",
+    }
+
+    serialized = json.dumps(redact_runtime_snapshot(snapshot))
+
+    for sentinel in (
+        "SENTINEL-FIRST-FOUND-7f3a",
+        "SENTINEL-DOH-7f3a",
+        "SENTINEL-DEVICE-7f3a",
+        "sentinel-7f3a@example.com",
+    ):
+        assert sentinel not in serialized
 
 
 def test_the_verbatim_field_list_is_not_stale() -> None:

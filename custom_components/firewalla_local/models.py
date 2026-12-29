@@ -291,6 +291,7 @@ class FirewallaApplianceRuntimeInput:
     memory_usage_ratio: float | None = None
     total_memory_mb: float | None = None
     uptime_seconds: int | None = None
+    fan_speed_rpm: int | None = None
     disk_usages: tuple[FirewallaDiskUsageInput, ...] = ()
 
 
@@ -319,6 +320,19 @@ class FirewallaWanRouting:
     traffic_share_percent: dict[str, int] | None = None
 
 
+@dataclass(slots=True, frozen=True)
+class FirewallaSystemPortState:
+    """Normalized physical Ethernet port state from nicStates."""
+
+    port: str
+    connected: bool
+    speed_mbps: int | None = None
+    duplex: str | None = None
+    mac: str | None = None
+    link_drops: int | None = None
+    errors: int | None = None
+
+
 @dataclass(slots=True)
 class FirewallaSystemStatus:
     """Normalized system-status state for the Firewalla appliance."""
@@ -337,6 +351,8 @@ class FirewallaSystemStatus:
     memory_usage_percent: float | None = None
     memory_free_mb: float | None = None
     uptime_seconds: int | None = None
+    fan_speed_rpm: int | None = None
+    booted_at: datetime | None = None
     disk_usage_percent_by_mount: dict[str, int] | None = None
 
 
@@ -618,6 +634,82 @@ class FirewallaWanDataUsageReport:
 
 
 @dataclass(slots=True, frozen=True)
+class FirewallaWanDataPlan:
+    """Normalized data-plan cap for one WAN, joined onto usage by UUID."""
+
+    wan_uuid: str
+    wan_name: str | None
+    total_bytes: int | None = None
+    reset_day: int | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaBlockedCategorySummary:
+    """One blocked-destination category with its host count."""
+
+    destinations: int | None
+    host_count: int | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaBlockedDestinationsSummary:
+    """Newest-window blocked-destination summary for Alarm Active."""
+
+    count: int | None = None
+    host_count: int | None = None
+    by_category: dict[str, FirewallaBlockedCategorySummary] = field(
+        default_factory=dict
+    )
+    window_start: float | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaInboundRegion:
+    """One inbound-block region with its blocked count."""
+
+    region: str
+    count: int
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaBlockedInboundSummary:
+    """Newest-window blocked-inbound summary for Alarm Active."""
+
+    count: int | None = None
+    region_count: int | None = None
+    top_regions: tuple[FirewallaInboundRegion, ...] = ()
+    window_start: float | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaUpnpMapping:
+    """One enabled UPnP mapping published on Alarm Active."""
+
+    protocol: str | None = None
+    public_port: int | None = None
+    private_ip: str | None = None
+    private_port: int | None = None
+    description: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaUpnpSummary:
+    """Enabled UPnP mapping summary for Alarm Active."""
+
+    count: int = 0
+    mappings: tuple[FirewallaUpnpMapping, ...] = ()
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaWeakPasswordSummary:
+    """Newest complete weak-password scan summary for Alarm Active."""
+
+    count: int = 0
+    hosts_scanned: int = 0
+    weak_hosts: tuple[str, ...] = ()
+
+
+@dataclass(slots=True, frozen=True)
 class FirewallaWanUsageSummary:
     """Compact WAN usage summary used by current appliance attributes."""
 
@@ -625,6 +717,22 @@ class FirewallaWanUsageSummary:
     wan_name: str | None
     download_bytes: int | None = None
     upload_bytes: int | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaSystemSettings:
+    """Normalized box-wide settings published on System Status.
+
+    Every field is ``None`` when its branch is absent, so a missing branch
+    reads as unknown rather than as a disabled setting.
+    """
+
+    doh_servers: tuple[str, ...] | None = None
+    doh_kill_switch: bool | None = None
+    safe_search: dict[str, bool] | None = None
+    remote_support: bool | None = None
+    release_type: str | None = None
+    auto_upgrade: bool | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -1019,6 +1127,10 @@ class FirewallaHostRuntime:
     # lasts until someone turns it off. None for a standalone VPN peer.
     emergency_access: bool | None = None
     emergency_access_until: int | None = None
+    # The box's `firstFound` epoch for this host, used by the new-host
+    # inventory windows. None when never reported (including VPN peers,
+    # which carry no discovery timestamp).
+    first_found: float | None = None
 
 
 @dataclass(slots=True, frozen=True)

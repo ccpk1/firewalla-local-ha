@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from types import MethodType, SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -2135,3 +2135,1057 @@ def test_get_networks_keep_the_transport_behind_each_lossy_kind() -> None:
         "bond"
     )
     assert by_uuid["00000000-0000-0000-0000-000000000004"].interface_category == "phy"
+
+
+def _system_ports_manager(
+    nic_states: dict[str, object],
+) -> FirewallaIntegrationManager:
+    """Return an integration manager holding the given nicStates payload."""
+    manager = _build_manager(_talker_snapshot())
+    manager.coordinator.last_init_payload = dict(
+        manager.coordinator.last_init_payload, nicStates=nic_states
+    )
+    return manager
+
+
+def test_get_system_ports_parses_link_and_error_counters() -> None:
+    """Test nicStates parses link, speed, MAC, duplex, drops and errors."""
+    manager = _system_ports_manager(
+        {
+            "eth0": {
+                "carrier": "1",
+                "speed": "1000",
+                "address": "20:6D:31:01:5E:DD",
+                "duplex": "full",
+                "linkDown": "3",
+                "rxError": 1,
+                "txError": 2,
+                "crcError": 3,
+            },
+            "eth1": {"carrier": "0", "speed": "-1"},
+            "": {"carrier": "1"},
+            "eth2": "bad",
+        }
+    )
+
+    ports = manager.get_system_ports()
+
+    assert list(ports) == ["eth0", "eth1"]
+    eth0 = ports["eth0"]
+    assert eth0.connected is True
+    assert eth0.speed_mbps == 1000
+    assert eth0.mac == "20:6D:31:01:5E:DD"
+    assert eth0.duplex == "full"
+    assert eth0.link_drops == 3
+    assert eth0.errors == 6
+    eth1 = ports["eth1"]
+    assert eth1.connected is False
+    assert eth1.speed_mbps is None
+    assert eth1.duplex is None
+    assert eth1.errors is None
+
+
+def test_get_system_ports_requires_all_three_error_parts() -> None:
+    """Test the error sum is absent unless all three counters parse."""
+    manager = _system_ports_manager(
+        {
+            "eth0": {"carrier": "1", "rxError": 1, "txError": "bad", "crcError": 0},
+            "eth1": {"carrier": "1", "rxError": -1, "txError": 0, "crcError": 0},
+        }
+    )
+
+    ports = manager.get_system_ports()
+
+    assert ports["eth0"].errors is None
+    assert ports["eth1"].errors is None
+
+
+def test_get_system_ports_rejects_fractional_floats() -> None:
+    """Test fractional floats are absent rather than silently floored."""
+    manager = _system_ports_manager(
+        {
+            "eth0": {
+                "carrier": "1",
+                "speed": 1000.9,
+                "linkDown": 3.9,
+                "rxError": 1.5,
+                "txError": 0,
+                "crcError": 0,
+            },
+            "eth1": {
+                "carrier": "1",
+                "speed": "1000",
+                "linkDown": 3.0,
+                "rxError": 1,
+                "txError": 2.0,
+                "crcError": 3,
+            },
+        }
+    )
+
+    ports = manager.get_system_ports()
+
+    assert ports["eth0"].speed_mbps is None
+    assert ports["eth0"].link_drops is None
+    assert ports["eth0"].errors is None
+    assert ports["eth1"].speed_mbps == 1000
+    assert ports["eth1"].link_drops == 3
+    assert ports["eth1"].errors == 6
+
+
+def test_system_status_fan_fallback_rejects_fractional_payload() -> None:
+    """Test a fractional payload fanSpeed stays absent instead of truncating.
+
+    The client already rejects ``2500.7`` from the runtime input; the init
+    payload fallback must apply the same integral policy rather than
+    silently flooring it back to ``2500``.
+    """
+    manager = _build_manager(_talker_snapshot())
+    manager.coordinator.last_init_payload = {"fanSpeed": 2500.7}
+
+    assert (
+        manager._build_system_status(FirewallaApplianceRuntimeInput()).fan_speed_rpm
+        is None
+    )
+
+
+def test_system_status_prefers_runtime_fan_speed_then_payload() -> None:
+    """Test fanSpeed falls back to the init payload and rejects negatives."""
+    manager = _build_manager(_talker_snapshot())
+
+    with_runtime = manager._build_system_status(
+        FirewallaApplianceRuntimeInput(fan_speed_rpm=2200)
+    )
+    assert with_runtime.fan_speed_rpm == 2200
+
+    manager.coordinator.last_init_payload = {"fanSpeed": 2500}
+    assert (
+        manager._build_system_status(FirewallaApplianceRuntimeInput()).fan_speed_rpm
+        == 2500
+    )
+
+    assert (
+        manager._build_system_status(
+            FirewallaApplianceRuntimeInput(fan_speed_rpm=-1)
+        ).fan_speed_rpm
+        is None
+    )
+
+
+def test_get_network_names_by_uuid_resolves_display_names() -> None:
+    """Test LAN UUIDs resolve to display names without Network entities."""
+    manager = _build_manager(_talker_snapshot())
+    manager.coordinator.last_init_payload = {
+        "networkConfig": {
+            "interface": {
+                "vlan": {
+                    "bond0.10": {
+                        "meta": {
+                            "name": "Office LAN",
+                            "uuid": "lan-uuid-1",
+                            "type": "lan",
+                        },
+                        "intf": "bond0",
+                    }
+                }
+            }
+        }
+    }
+
+    names = manager.get_network_names_by_uuid()
+
+    assert names["lan-uuid-1"] == "Office LAN"
+    assert manager.get_network_names_by_uuid() is names
+
+
+def test_booted_at_computed_at_refresh_regardless_of_reads(freezer) -> None:
+    """Test refresh-time boot stabilization never depends on entity reads.
+
+    The stabilized instant is computed once per successful refresh in the
+    manager, so skipping extra_state_attributes on an intervening
+    missing-uptime refresh cannot change the next published value. Entity
+    properties only read the result.
+    """
+    from datetime import UTC, datetime
+
+    freezer.move_to("2026-06-22 01:33:00")
+    manager = _build_manager(_talker_snapshot())
+    first = manager._build_system_status(
+        FirewallaApplianceRuntimeInput(uptime_seconds=3600)
+    )
+    assert first.booted_at == datetime(2026, 6, 22, 0, 33, tzinfo=UTC)
+
+    # Intervening missing-uptime refresh with no entity reads in between.
+    freezer.move_to("2026-06-22 01:33:30")
+    assert (
+        manager._build_system_status(FirewallaApplianceRuntimeInput()).booted_at is None
+    )
+
+    freezer.move_to("2026-06-22 01:34:10")
+    second = manager._build_system_status(
+        FirewallaApplianceRuntimeInput(uptime_seconds=3600)
+    )
+    assert second.booted_at == datetime(2026, 6, 22, 0, 34, tzinfo=UTC)
+    assert second.booted_at != first.booted_at
+
+
+def _wan_plan_manager(
+    raw_usage: object, raw_plan: object
+) -> FirewallaIntegrationManager:
+    """Return a manager whose init payload carries usage and plan branches."""
+    manager = _build_manager(_talker_snapshot())
+    payload = dict(manager.coordinator.last_init_payload)
+    payload["monthlyDataUsageOnWans"] = raw_usage
+    payload["dataUsagePlan"] = raw_plan
+    manager.coordinator.last_init_payload = payload
+    return manager
+
+
+def test_get_wan_data_plans_keeps_enabled_positive_plans() -> None:
+    """Test plans keep enabled positive rows and normalize reset days."""
+    manager = _wan_plan_manager(
+        {},
+        {
+            "total": 9_999_999,
+            "date": 99,
+            "wanConfs": {
+                "wan-1": {"enable": True, "total": 1_000_000_000, "date": 12},
+                "wan-2": {"enable": False, "total": 500, "date": 1},
+                "wan-3": {"enable": True, "total": 0, "date": 5},
+                "wan-4": {"enable": True, "total": "garbage", "date": 5},
+                "wan-5": {"enable": True, "total": "750", "date": 99},
+                "wan-6": {"enable": "yes", "total": 100, "date": "3"},
+                "": {"enable": True, "total": 100, "date": 1},
+                "wan-9": "not-a-mapping",
+            },
+        },
+    )
+
+    plans = manager.get_wan_data_plans()
+
+    assert [(plan.wan_uuid, plan.total_bytes, plan.reset_day) for plan in plans] == [
+        ("wan-5", 750, None),
+        ("wan-6", 100, 3),
+        ("wan-1", 1_000_000_000, 12),
+    ]
+    assert plans[2].wan_name == "WAN-ONE"
+
+
+def test_get_wan_data_plans_ignores_missing_and_malformed_branches() -> None:
+    """Test absent or malformed plan branches yield no plans."""
+    assert _wan_plan_manager({}, None).get_wan_data_plans() == ()
+    assert _wan_plan_manager({}, []).get_wan_data_plans() == ()
+    assert _wan_plan_manager({}, {}).get_wan_data_plans() == ()
+    assert _wan_plan_manager({}, {"wanConfs": []}).get_wan_data_plans() == ()
+    assert _wan_plan_manager({}, {"total": 10, "date": 1}).get_wan_data_plans() == ()
+
+
+def test_get_system_settings_absent_branches_are_unknown() -> None:
+    """Test a payload without settings branches reports every setting unknown."""
+    manager = _build_manager(_talker_snapshot())
+    manager.coordinator.last_init_payload = {}
+
+    settings = manager.get_system_settings()
+
+    assert settings.doh_servers is None
+    assert settings.doh_kill_switch is None
+    assert settings.safe_search is None
+    assert settings.remote_support is None
+    assert settings.release_type is None
+    assert settings.auto_upgrade is None
+
+
+def test_get_system_settings_parses_all_branches() -> None:
+    """Test every settings branch normalizes its own encoding."""
+    manager = _build_manager(_talker_snapshot())
+    manager.coordinator.last_init_payload = {
+        "dohConfig": {
+            "selectedServers": ["https://dns.example/dns-query", "", "   ", 5],
+            "killSwitch": "true",
+        },
+        "safeSearchConfig": {
+            "google": "ON",
+            "bing": False,
+            "duckduckgo": "off",
+            "dropped": "maybe",
+            "  ": True,
+        },
+        "remoteSupport": 1,
+        "releaseType": " beta ",
+        "no_auto_upgrade": True,
+    }
+
+    settings = manager.get_system_settings()
+
+    assert settings.doh_servers == ("https://dns.example/dns-query",)
+    assert settings.doh_kill_switch is True
+    assert settings.safe_search == {"google": True, "bing": False, "duckduckgo": False}
+    assert settings.remote_support is True
+    assert settings.release_type == "beta"
+    assert settings.auto_upgrade is False
+
+
+def test_get_system_settings_empty_safe_search_stays_empty() -> None:
+    """Test an empty safe-search map is a known empty policy, not unknown."""
+    manager = _build_manager(_talker_snapshot())
+    manager.coordinator.last_init_payload = {
+        "safeSearchConfig": {},
+        "no_auto_upgrade": False,
+    }
+
+    settings = manager.get_system_settings()
+
+    assert settings.safe_search == {}
+    assert settings.auto_upgrade is True
+
+
+def test_get_system_settings_unusable_safe_search_is_unknown() -> None:
+    """Test all-invalid safe-search entries read as unknown, not empty."""
+    manager = _build_manager(_talker_snapshot())
+    manager.coordinator.last_init_payload = {
+        "safeSearchConfig": {"google": "maybe", "bing": 7},
+        "dohConfig": {"selectedServers": "not-a-list"},
+        "no_auto_upgrade": "garbage",
+    }
+
+    settings = manager.get_system_settings()
+
+    assert settings.safe_search is None
+    assert settings.doh_servers is None
+    assert settings.auto_upgrade is None
+
+
+def _security_manager(payload: dict[str, object]) -> FirewallaIntegrationManager:
+    """Return a manager whose init payload carries security branches."""
+    manager = _build_manager(_talker_snapshot())
+    base = dict(manager.coordinator.last_init_payload)
+    base.update(payload)
+    manager.coordinator.last_init_payload = base
+    return manager
+
+
+def test_weak_password_selects_newest_complete_task() -> None:
+    """Test scan selection prefers end time, then start, then task ID."""
+    manager = _security_manager(
+        {
+            "weakPasswordScanResult": {
+                "lastCompletedScanTs": 1774287000000,
+                "tasks": {
+                    "task-1": {
+                        "state": "complete",
+                        "ets": 1000,
+                        "results": [
+                            {"host": "old-host", "result": [{"user": "root"}]},
+                        ],
+                    },
+                    "task-2": {"state": "running", "ets": 9999, "results": []},
+                    "task-3": {
+                        "state": "complete",
+                        "ts": 2000,
+                        "results": [
+                            {"host": "aa:bb:cc:dd:ee:01", "result": [{"u": "a"}]},
+                            {"host": "aa:bb:cc:dd:ee:02", "result": []},
+                            {"host": None, "result": [{"u": "b"}]},
+                            "not-a-mapping",
+                            {"host": "192.0.2.9", "result": [{"u": "c"}]},
+                        ],
+                    },
+                    "task-9": {
+                        "state": "complete",
+                        "ts": 2000,
+                        "results": [{"host": "tie-host", "result": [{"u": "d"}]}],
+                    },
+                },
+            }
+        }
+    )
+
+    summary = manager.get_weak_password_summary()
+
+    assert summary is not None
+    # task-9 wins the epoch tie on the higher task ID.
+    assert summary.count == 1
+    assert summary.hosts_scanned == 1
+    assert summary.weak_hosts == ("tie-host",)
+    assert manager.get_last_weak_password_scan_at() == 1774287000.0
+
+
+def test_weak_password_returns_none_without_complete_results() -> None:
+    """Test missing tasks, no completions or bad results read as unknown."""
+    assert _security_manager({}).get_weak_password_summary() is None
+    assert (
+        _security_manager({"weakPasswordScanResult": []}).get_weak_password_summary()
+        is None
+    )
+    assert (
+        _security_manager(
+            {"weakPasswordScanResult": {"tasks": {"t": {"state": "failed"}}}}
+        ).get_weak_password_summary()
+        is None
+    )
+    assert (
+        _security_manager(
+            {
+                "weakPasswordScanResult": {
+                    "tasks": {"t": {"state": "complete", "results": {}}}
+                }
+            }
+        ).get_weak_password_summary()
+        is None
+    )
+    assert _security_manager({}).get_last_weak_password_scan_at() is None
+    assert (
+        _security_manager(
+            {"weakPasswordScanResult": {"lastCompletedScanTs": "garbage"}}
+        ).get_last_weak_password_scan_at()
+        is None
+    )
+
+
+def test_blocked_destinations_merges_categories_in_newest_window() -> None:
+    """Test the newest window wins, categories merge and invalid rows skip."""
+    manager = _security_manager(
+        {
+            "recentBlockStatsAggr": [
+                {
+                    "ts": 1000,
+                    "blockStats": [{"key": "old", "destCnt": 999, "deviceCnt": 9}],
+                },
+                "not-a-mapping",
+                {"ts": "bad-ts", "blockStats": []},
+                {
+                    "ts": 2000,
+                    "blockStats": [
+                        {"key": "ads", "destCnt": 10, "deviceCnt": 2},
+                        {"key": "ads", "destCnt": 5, "deviceCnt": 4},
+                        {"key": "trackers", "destCnt": 7},
+                        {"destCnt": 3, "deviceCnt": 1},
+                        {"key": "bad", "destCnt": -1, "deviceCnt": 6},
+                        {"key": "fraction", "destCnt": 2.5, "deviceCnt": 1.5},
+                        "not-a-mapping",
+                    ],
+                },
+            ]
+        }
+    )
+
+    summary = manager.get_blocked_destinations_summary()
+
+    assert summary is not None
+    # Unkeyed rows feed the totals; keyless and invalid rows skip categories.
+    assert summary.count == 10 + 5 + 7 + 3
+    assert summary.host_count == 6
+    assert set(summary.by_category) == {"ads", "trackers", "bad", "fraction"}
+    assert summary.by_category["ads"].destinations == 15
+    assert summary.by_category["ads"].host_count == 4
+    assert summary.by_category["bad"].destinations is None
+    assert summary.by_category["bad"].host_count == 6
+    assert summary.by_category["trackers"].destinations == 7
+    assert summary.by_category["trackers"].host_count is None
+    # Fractional counters read as absent, not truncated.
+    assert summary.by_category["fraction"].destinations is None
+    assert summary.by_category["fraction"].host_count is None
+    assert summary.window_start == 2000.0
+
+
+def test_newest_epoch_entry_prefers_later_index_on_tie() -> None:
+    """Test equal timestamps resolve to the later list entry."""
+    manager = _security_manager({})
+
+    assert manager._select_newest_epoch_entry([]) is None
+    assert manager._select_newest_epoch_entry({}) is None
+    assert manager._select_newest_epoch_entry(
+        [
+            {"ts": 2000, "blockStats": [{"key": "old"}]},
+            "not-a-mapping",
+            {"ts": "bad", "blockStats": []},
+            {"ts": 2000, "blockStats": [{"key": "new"}]},
+        ]
+    ) == (2000.0, {"ts": 2000, "blockStats": [{"key": "new"}]})
+
+
+def test_blocked_destinations_empty_window_counts_zero() -> None:
+    """Test an empty newest window is a measured zero, not unknown."""
+    manager = _security_manager(
+        {"recentBlockStatsAggr": [{"ts": 3000, "blockStats": []}]}
+    )
+
+    summary = manager.get_blocked_destinations_summary()
+
+    assert summary is not None
+    assert summary.count == 0
+    assert summary.host_count == 0
+    assert summary.by_category == {}
+
+
+def test_blocked_destinations_none_without_valid_window() -> None:
+    """Test missing or malformed block branches read as unknown."""
+    assert _security_manager({}).get_blocked_destinations_summary() is None
+    assert (
+        _security_manager(
+            {"recentBlockStatsAggr": []}
+        ).get_blocked_destinations_summary()
+        is None
+    )
+    assert (
+        _security_manager(
+            {"recentBlockStatsAggr": [{"ts": 100, "blockStats": {}}]}
+        ).get_blocked_destinations_summary()
+        is None
+    )
+
+
+def test_blocked_inbound_orders_top_regions() -> None:
+    """Test regions group by country, sort by count then name, cap at five."""
+    records = [
+        {"country": "US", "cnt": 10},
+        {"country": "DE", "cnt": 10},
+        {"country": "FR", "cnt": 7},
+        {"country": "US", "cnt": 5},
+        {"country": "JP", "cnt": 3},
+        {"country": "BR", "cnt": 2},
+        {"country": "NL", "cnt": 1},
+        {"country": "XX", "cnt": 3.9},
+        {"country": "YY", "cnt": -2},
+        {"cnt": 4},
+        "not-a-mapping",
+    ]
+    manager = _security_manager(
+        {
+            "dailyInboundBlockStats": [
+                {"ts": 4000, "countryCnt": "garbage", "records": records}
+            ]
+        }
+    )
+
+    summary = manager.get_blocked_inbound_summary()
+
+    assert summary is not None
+    assert summary.count == 10 + 10 + 7 + 5 + 3 + 2 + 1 + 4
+    # Reported country count is used; garbage reads as unknown, not derived.
+    assert summary.region_count is None
+    # The manager returns every region sorted; the entity caps at five.
+    assert [(region.region, region.count) for region in summary.top_regions] == [
+        ("US", 15),
+        ("DE", 10),
+        ("FR", 7),
+        ("JP", 3),
+        ("BR", 2),
+        ("NL", 1),
+    ]
+    assert summary.window_start == 4000.0
+
+
+def test_upnp_reports_enabled_mappings_only() -> None:
+    """Test disabled entries skip while enabled ones keep partial fields."""
+    manager = _security_manager(
+        {
+            "scan": {
+                "upnp": [
+                    {
+                        "enabled": True,
+                        "protocol": "TCP",
+                        "public": {"port": 8080},
+                        "private": {"host": "cam-one", "ip": "192.0.2.9", "port": 80},
+                        "description": "camera",
+                    },
+                    {"enabled": False, "protocol": "UDP"},
+                    {"enabled": "false", "protocol": "TCP"},
+                    {
+                        "enabled": "1",
+                        "protocol": "UDP",
+                        "public": {"port": 9000.5},
+                        "private": {"ip": "192.0.2.10", "port": "53"},
+                    },
+                    "not-a-mapping",
+                ]
+            }
+        }
+    )
+
+    summary = manager.get_upnp_summary()
+
+    assert summary is not None
+    assert summary.count == 2
+    first, second = summary.mappings
+    assert first.protocol == "TCP"
+    assert first.public_port == 8080
+    # Host is preferred over the raw IP for the private endpoint.
+    assert first.private_ip == "cam-one"
+    assert first.private_port == 80
+    assert first.description == "camera"
+    assert second.protocol == "UDP"
+    assert second.public_port is None
+    assert second.private_ip == "192.0.2.10"
+    assert second.private_port == 53
+
+
+def test_upnp_none_without_scan_branch() -> None:
+    """Test absent or malformed UPnP branches read as unknown."""
+    assert _security_manager({}).get_upnp_summary() is None
+    assert _security_manager({"scan": []}).get_upnp_summary() is None
+    assert _security_manager({"scan": {"upnp": {}}}).get_upnp_summary() is None
+
+
+def test_select_new_hosts_orders_and_caps_labels() -> None:
+    """Test new-host windows count fully, order newest first and cap at 20."""
+    from custom_components.firewalla_local.utils.host_activity import select_new_hosts
+
+    def _host(
+        mac: str,
+        name: str,
+        first_found: float | None,
+        last_active: float | None = 5000.0,
+    ) -> FirewallaHostRuntime:
+        return FirewallaHostRuntime(
+            mac=mac,
+            host_name=name,
+            ip_address=None,
+            group_name=None,
+            network_name=None,
+            connection_type=None,
+            last_active=last_active,
+            download_bytes=None,
+            upload_bytes=None,
+            stale=False,
+            first_found=first_found,
+        )
+
+    hosts = [
+        _host("AA:BB:CC:DD:EE:02", "bravo", 4900.0),
+        _host("AA:BB:CC:DD:EE:01", "Alpha", 4990.0),
+        _host("AA:BB:CC:DD:EE:03", "alpha", 4990.0),
+        _host("AA:BB:CC:DD:EE:04", "future", 6000.0),
+        _host("AA:BB:CC:DD:EE:05", "old", 100.0),
+        _host("AA:BB:CC:DD:EE:06", "missing", None),
+    ]
+
+    assert select_new_hosts(hosts, reference_at=None, window_seconds=86_400) is None
+
+    result = select_new_hosts(hosts, reference_at=5000.0, window_seconds=86_400)
+    assert result is not None
+    count, labels = result
+    # Future-skewed observations count and sort first; ties break case-folded.
+    assert count == 5
+    assert labels == ["future", "Alpha", "alpha", "bravo", "old"]
+
+    day_ago = select_new_hosts(hosts, reference_at=5000.0, window_seconds=100)
+    assert day_ago == (4, ["future", "Alpha", "alpha", "bravo"])
+
+    # A future-skewed observation still counts at a zero-second window.
+    assert select_new_hosts(hosts, reference_at=5000.0, window_seconds=0) == (
+        1,
+        ["future"],
+    )
+
+    many = [
+        _host(f"AA:BB:CC:DD:EE:{index:02d}", f"host-{index:02d}", 4999.0)
+        for index in range(25)
+    ]
+    capped = select_new_hosts(many, reference_at=5000.0, window_seconds=86_400)
+    assert capped is not None
+    assert capped[0] == 25
+    assert len(capped[1]) == 20
+
+
+def test_out_of_range_epochs_read_as_absent() -> None:
+    """Epochs outside datetime range select nothing and store nothing."""
+    huge = 10**18
+    manager = _security_manager(
+        {
+            "recentBlockStatsAggr": [
+                {
+                    "ts": huge,
+                    "blockStats": [{"key": "ads", "destCnt": 5, "deviceCnt": 1}],
+                }
+            ],
+            "dailyInboundBlockStats": [
+                {
+                    "ts": huge,
+                    "countryCnt": 1,
+                    "records": [{"country": "US", "cnt": 3}],
+                }
+            ],
+            "weakPasswordScanResult": {
+                "lastCompletedScanTs": huge,
+                "tasks": {
+                    "task-1": {
+                        "state": "complete",
+                        "ets": 100,
+                        "results": [
+                            {
+                                "host": "AA:BB:CC:DD:EE:01",
+                                "result": [{"user": "root"}],
+                            }
+                        ],
+                    }
+                },
+            },
+        }
+    )
+    assert manager.get_blocked_destinations_summary() is None
+    assert manager.get_blocked_inbound_summary() is None
+    assert manager.get_last_weak_password_scan_at() is None
+
+    mixed = _security_manager(
+        {
+            "recentBlockStatsAggr": [
+                {
+                    "ts": huge,
+                    "blockStats": [{"key": "ads", "destCnt": 5, "deviceCnt": 1}],
+                },
+                {
+                    "ts": 1700000000,
+                    "blockStats": [{"key": "ads", "destCnt": 7, "deviceCnt": 2}],
+                },
+            ],
+        }
+    )
+    summary = mixed.get_blocked_destinations_summary()
+    assert summary is not None
+    assert summary.count == 7
+
+
+def test_block_counts_distinguish_empty_zero_and_unknown() -> None:
+    """Genuine zeros read as zero; invalid-only windows read as unknown."""
+    empty = _security_manager(
+        {
+            "recentBlockStatsAggr": [{"ts": 1700000000, "blockStats": []}],
+            "dailyInboundBlockStats": [
+                {"ts": 1700000000, "countryCnt": 0, "records": []}
+            ],
+        }
+    )
+    destinations = empty.get_blocked_destinations_summary()
+    assert destinations is not None
+    assert destinations.count == 0
+    assert destinations.window_start == 1700000000.0
+    inbound = empty.get_blocked_inbound_summary()
+    assert inbound is not None
+    assert inbound.count == 0
+    assert inbound.window_start == 1700000000.0
+
+    assert (
+        _security_manager(
+            {"recentBlockStatsAggr": []}
+        ).get_blocked_destinations_summary()
+        is None
+    )
+    assert (
+        _security_manager({"dailyInboundBlockStats": []}).get_blocked_inbound_summary()
+        is None
+    )
+
+    explicit_zero = _security_manager(
+        {
+            "recentBlockStatsAggr": [
+                {
+                    "ts": 1700000000,
+                    "blockStats": [{"key": "ads", "destCnt": 0, "deviceCnt": 0}],
+                }
+            ],
+            "dailyInboundBlockStats": [
+                {
+                    "ts": 1700000000,
+                    "countryCnt": 1,
+                    "records": [{"country": "US", "cnt": 0}],
+                }
+            ],
+        }
+    )
+    destinations = explicit_zero.get_blocked_destinations_summary()
+    assert destinations is not None
+    assert destinations.count == 0
+    inbound = explicit_zero.get_blocked_inbound_summary()
+    assert inbound is not None
+    assert inbound.count == 0
+
+    invalid_only = _security_manager(
+        {
+            "recentBlockStatsAggr": [
+                {
+                    "ts": 1700000000,
+                    "blockStats": [{"key": "ads"}],
+                },
+                {
+                    "ts": 1700000100,
+                    "blockStats": [{"key": "ads", "deviceCnt": 3}],
+                },
+            ],
+            "dailyInboundBlockStats": [
+                {
+                    "ts": 1700000000,
+                    "countryCnt": 1,
+                    "records": [{"country": "US"}],
+                },
+            ],
+        }
+    )
+    destinations = invalid_only.get_blocked_destinations_summary()
+    assert destinations is not None
+    assert destinations.count is None
+    assert set(destinations.by_category) == {"ads"}
+    assert destinations.by_category["ads"].destinations is None
+    assert destinations.by_category["ads"].host_count == 3
+    inbound = invalid_only.get_blocked_inbound_summary()
+    assert inbound is not None
+    assert inbound.count is None
+
+
+def test_wan_plans_reject_fractional_totals_and_days() -> None:
+    """Fractional plan totals drop the plan; fractional days clear reset_day."""
+    wan_uuid = "5fcf7c2e-6b3a-4a03-9f2d-cd6d0cd38433"
+    manager = _build_manager(_talker_snapshot())
+    manager.coordinator.last_init_payload = {
+        "dataUsagePlan": {
+            "wanConfs": {
+                wan_uuid: {"enable": True, "total": 100.9, "date": 1},
+            }
+        },
+    }
+    assert manager.get_wan_data_plans() == ()
+
+    manager.coordinator.last_init_payload = {
+        "dataUsagePlan": {
+            "wanConfs": {
+                wan_uuid: {"enable": True, "total": 100, "date": 31.5},
+            }
+        },
+    }
+    plans = manager.get_wan_data_plans()
+    assert len(plans) == 1
+    assert plans[0].reset_day is None
+
+    manager.coordinator.last_init_payload = {
+        "dataUsagePlan": {
+            "wanConfs": {
+                wan_uuid: {"enable": True, "total": 100, "date": 31},
+            }
+        },
+    }
+    plans = manager.get_wan_data_plans()
+    assert len(plans) == 1
+    assert plans[0].reset_day == 31
+
+
+def test_wan_derived_index_builds_once_per_payload() -> None:
+    """Repeated WAN reads share one inventory lookup until payload identity changes."""
+    manager = _build_manager(_talker_snapshot())
+    manager.coordinator.last_init_payload = {
+        "monthlyDataUsageOnWans": {
+            "wan-1": {"totalDownload": 100, "totalUpload": 50},
+        },
+        "dataUsagePlan": {
+            "wanConfs": {
+                "wan-1": {"enable": True, "total": 100, "date": 1},
+            }
+        },
+    }
+    with (
+        patch.object(
+            manager, "_collect_networks", wraps=manager._collect_networks
+        ) as collect_spy,
+        patch.object(
+            manager, "_build_wan_name_index", wraps=manager._build_wan_name_index
+        ) as index_spy,
+        patch.object(
+            manager, "_build_wan_data_plans", wraps=manager._build_wan_data_plans
+        ) as plans_spy,
+    ):
+        # Two consecutive System Status reads' worth of WAN derivations.
+        manager.get_current_wan_usage_summaries()
+        manager.get_wan_data_plans()
+        manager.get_current_wan_usage_summaries()
+        manager.get_wan_data_plans()
+        assert collect_spy.call_count == 1
+        assert index_spy.call_count == 1
+        assert plans_spy.call_count == 1
+
+        manager.coordinator.last_init_payload = dict(
+            manager.coordinator.last_init_payload
+        )
+        manager.get_wan_data_plans()
+        manager.get_current_wan_usage_summaries()
+        assert collect_spy.call_count == 2
+        assert index_spy.call_count == 2
+        assert plans_spy.call_count == 2
+
+
+def test_security_summaries_share_one_build_per_payload() -> None:
+    """Repeated security reads share one builder pass per payload identity."""
+    manager = _security_manager(
+        {
+            "recentBlockStatsAggr": [
+                {"ts": 1700000000, "stats": [{"dest": "x.example", "destCnt": 5}]}
+            ],
+        }
+    )
+    with patch.object(
+        manager,
+        "_build_weak_password_summary",
+        wraps=manager._build_weak_password_summary,
+    ) as weak_spy:
+        for _ in range(2):
+            manager.get_weak_password_summary()
+            manager.get_last_weak_password_scan_at()
+            manager.get_blocked_destinations_summary()
+            manager.get_blocked_inbound_summary()
+            manager.get_upnp_summary()
+        assert weak_spy.call_count == 1
+
+        manager.coordinator.last_init_payload = dict(
+            manager.coordinator.last_init_payload
+        )
+        manager.get_weak_password_summary()
+        assert weak_spy.call_count == 2
+
+
+def _device_test_manager(
+    hass,
+    payload: dict,
+    *,
+    authoritative_apc: bool = True,
+) -> FirewallaIntegrationManager:
+    """Return an integration manager wired to the real device registry."""
+    from homeassistant.core import HomeAssistant
+
+    assert isinstance(hass, HomeAssistant)
+    coordinator = _StubCoordinator(data=_talker_snapshot(), hass=hass)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        data={CONF_LICENSE: "license-123"},
+    )
+    entry.add_to_hass(hass)
+    manager = FirewallaIntegrationManager(coordinator, entry, MagicMock())
+    coordinator.last_init_payload = dict(payload)
+    coordinator.wireless_manager = SimpleNamespace(
+        has_authoritative_apc_assets=authoritative_apc,
+        get_access_point_live=lambda _asset_id: None,
+    )
+    return manager
+
+
+def test_ap_reconcile_prune_flag_controls_deletion(hass) -> None:
+    """Prune removes only retired AP devices; prune=False never deletes."""
+    from homeassistant.helpers import device_registry as dr
+
+    manager = _device_test_manager(
+        hass,
+        {"networkConfig": {"apc": {"assets": {"02:00:00:00:01:01": {}}}}},
+    )
+    device_registry = dr.async_get(hass)
+    stale = device_registry.async_get_or_create(
+        config_entry_id=manager.entry.entry_id,
+        identifiers={(DOMAIN, "license-123_ap_02:00:00:00:09:09")},
+        name="Retired AP",
+    )
+    ap = SimpleNamespace(asset_id="02:00:00:00:01:01", name="Lab AP", model="fwap-D")
+
+    manager.async_reconcile_ap_devices((ap,), prune=False)
+    assert device_registry.async_get(stale.id) is not None
+
+    manager.async_reconcile_ap_devices((ap,), prune=True)
+    assert device_registry.async_get(stale.id) is None
+    kept = device_registry.async_get(
+        next(
+            device.id
+            for device in dr.async_entries_for_config_entry(
+                device_registry, manager.entry.entry_id
+            )
+            if manager.build_ap_device_identifier(ap.asset_id) in device.identifiers
+        )
+    )
+    assert kept is not None
+
+
+def test_ap_reconcile_skips_prune_without_authoritative_inventory(hass) -> None:
+    """Missing APC inventory blocks all pruning, even when requested."""
+    from homeassistant.helpers import device_registry as dr
+
+    manager = _device_test_manager(hass, {}, authoritative_apc=False)
+    device_registry = dr.async_get(hass)
+    stale = device_registry.async_get_or_create(
+        config_entry_id=manager.entry.entry_id,
+        identifiers={(DOMAIN, "license-123_ap_02:00:00:00:09:09")},
+        name="Retired AP",
+    )
+
+    ap = SimpleNamespace(asset_id="02:00:00:00:01:01", name="Lab AP", model="fwap-D")
+    manager.async_reconcile_ap_devices((ap,), prune=True)
+    assert device_registry.async_get(stale.id) is not None
+
+
+def test_primary_device_macs_additive_and_collision_safe(hass) -> None:
+    """Port MACs union in; collisions and invalid values never join."""
+    from homeassistant.helpers import device_registry as dr
+
+    single_entry_model = hasattr(dr.DeviceEntry, "config_entry_id")
+    manager = _device_test_manager(
+        hass,
+        {
+            "nicStates": {
+                "eth0": {"address": "02:00:00:00:10:01"},
+                "eth1": {"address": "not-a-mac"},
+                "eth2": {},
+            }
+        },
+    )
+    device_registry = dr.async_get(hass)
+    other = device_registry.async_get_or_create(
+        config_entry_id=manager.entry.entry_id,
+        identifiers={(DOMAIN, "other-device")},
+        connections={(dr.CONNECTION_NETWORK_MAC, "02:00:00:00:10:01")},
+    )
+    router = manager.async_ensure_primary_device()
+
+    manager.async_reconcile_primary_device_macs(router)
+    reloaded = device_registry.async_get(router.id)
+    assert reloaded is not None
+    if not single_entry_model:
+        # The shared model leaves existing behavior untouched: no port
+        # MACs ever join the primary device.
+        assert reloaded.connections == set()
+        assert device_registry.async_get(other.id) is not None
+        return
+    # Same-entry clash: the MAC stays with the other device only.
+    assert reloaded.connections == set()
+    assert device_registry.async_get(other.id) is not None
+
+    device_registry.async_update_device(
+        other.id,
+        new_connections=set(other.connections)
+        - {(dr.CONNECTION_NETWORK_MAC, "02:00:00:00:10:01")},
+    )
+    manager.async_reconcile_primary_device_macs()
+    reloaded = device_registry.async_get(router.id)
+    assert reloaded is not None
+    assert reloaded.connections == {(dr.CONNECTION_NETWORK_MAC, "02:00:00:00:10:01")}
+
+
+def test_ap_reconcile_preserves_user_customized_names(hass) -> None:
+    """A user-renamed AP device keeps its name while MACs still join."""
+    from homeassistant.helpers import device_registry as dr
+
+    manager = _device_test_manager(
+        hass,
+        {"networkConfig": {"apc": {"assets": {"02:00:00:00:01:01": {}}}}},
+    )
+    device_registry = dr.async_get(hass)
+    device = device_registry.async_get_or_create(
+        config_entry_id=manager.entry.entry_id,
+        identifiers={manager.build_ap_device_identifier("02:00:00:00:01:01")},
+        name="Lab AP",
+    )
+    device_registry.async_update_device(device.id, name_by_user="My AP")
+
+    ap = SimpleNamespace(
+        asset_id="02:00:00:00:01:01", name="Renamed AP", model="fwap-D"
+    )
+    manager.async_reconcile_ap_devices((ap,), prune=False)
+
+    reloaded = device_registry.async_get(device.id)
+    assert reloaded is not None
+    # The user override wins for display even though the reconcile pass ran.
+    assert reloaded.name_by_user == "My AP"
+    assert reloaded.connections == {(dr.CONNECTION_NETWORK_MAC, "02:00:00:00:01:01")}

@@ -106,13 +106,17 @@
           "llm_tool_mode": "AI assistant (MCP) tool access",
           "return_to_main_menu": "Back to main menu without saving",
           "update_interval": "Update interval (minutes)",
-          "watched_device_online_window": "Watched-device online window (minutes)"
+          "watched_device_online_window": "Watched-device online window (minutes)",
+          "wifi_client_trackers": "Automatic Wi-Fi client device trackers",
+          "wired_client_trackers": "Automatic wired client device trackers"
         },
         "data_description": {
           "device_tracker_away_window": "How long a tracked device stays home after its last activity. Presence only: this does not affect the device counters or connectivity.",
           "llm_tool_mode": "Controls which tools the assistant can use. Levels above Summary only send network detail to your LLM provider, so use the lowest you need and consider who operates it. Requires Core 2026.10 or newer.",
           "update_interval": "How often to poll the Firewalla box. Shorter intervals update faster but load the local API more, so keep this shorter than the windows below.",
-          "watched_device_online_window": "How long a device can be idle and still count as connected. Applies to the device counters, the VPN peer counts, and the device list, not only to watched devices."
+          "watched_device_online_window": "How long a device can be idle and still count as connected. Applies to the device counters, the VPN peer counts, and the device list, not only to watched devices.",
+          "wifi_client_trackers": "Automatically create hidden-by-default device_tracker entities for hosts associated with a configured AP7. Increases entity count on reload/discovery; disabling prunes unpicked Wi-Fi trackers.",
+          "wired_client_trackers": "Automatically create hidden-by-default device_tracker entities for hosts wired to a Firewalla switch. Increases entity count on reload/discovery; disabling prunes unpicked wired trackers."
         },
         "description": "Configure Firewalla runtime settings.",
         "title": "System settings"
@@ -199,6 +203,27 @@
           },
           "host_name": {
             "name": "Latest alarm host"
+          },
+          "weak_passwords": {
+            "name": "Weak passwords"
+          },
+          "last_weak_password_scan_at": {
+            "name": "Last weak password scan at"
+          },
+          "last_weak_password_scan_at_timestamp": {
+            "name": "Last weak password scan at (epoch)"
+          },
+          "blocked_destinations_today": {
+            "name": "Blocked destinations today"
+          },
+          "blocked_inbound_today": {
+            "name": "Blocked inbound today"
+          },
+          "upnp_mappings": {
+            "name": "UPnP mappings"
+          },
+          "details_truncated": {
+            "name": "Details truncated"
           }
         }
       },
@@ -256,6 +281,18 @@
           "uptime_seconds": {
             "name": "Uptime seconds"
           },
+          "booted_at": {
+            "name": "Booted at"
+          },
+          "booted_at_timestamp": {
+            "name": "Booted at (epoch)"
+          },
+          "fan_speed_rpm": {
+            "name": "Fan speed (RPM)"
+          },
+          "details_truncated": {
+            "name": "Details truncated"
+          },
           "purpose": {
             "name": "Purpose",
             "state": {
@@ -279,6 +316,54 @@
           },
           "timezone": {
             "name": "Timezone"
+          },
+          "doh_servers": {
+            "name": "DoH servers"
+          },
+          "doh_kill_switch": {
+            "name": "DoH kill switch"
+          },
+          "safe_search": {
+            "name": "Safe search"
+          },
+          "remote_support": {
+            "name": "Remote support"
+          },
+          "release_type": {
+            "name": "Release type"
+          },
+          "auto_upgrade": {
+            "name": "Auto upgrade"
+          },
+          "new_hosts_24h": {
+            "name": "New hosts (24h)"
+          },
+          "new_hosts_7d": {
+            "name": "New hosts (7d)"
+          },
+          "stp_enabled": {
+            "name": "Spanning tree enabled"
+          },
+          "stp_protocol": {
+            "name": "Spanning tree protocol"
+          },
+          "storm_control": {
+            "name": "Storm control"
+          },
+          "flow_control": {
+            "name": "Flow control"
+          },
+          "lldp_enabled": {
+            "name": "LLDP enabled"
+          },
+          "wifi_auto_steer": {
+            "name": "Wi-Fi auto steer"
+          },
+          "wifi_auto_optimize": {
+            "name": "Wi-Fi auto optimize"
+          },
+          "wifi_dfs_channels": {
+            "name": "Wi-Fi DFS channels"
           },
           "hosts_online": {
             "name": "Hosts online"
@@ -417,16 +502,137 @@
           "uplink_speed_mbps": {
             "name": "Uplink speed"
           },
+          "uplink_mac": {
+            "name": "Uplink MAC"
+          },
+          "active_connections": {
+            "name": "Active connections"
+          },
+          "load_1m": {
+            "name": "Load average (1 minute)"
+          },
+          "load_5m": {
+            "name": "Load average (5 minutes)"
+          },
+          "load_15m": {
+            "name": "Load average (15 minutes)"
+          },
+          "free_storage_percent": {
+            "name": "Free storage"
+          },
+          "ports": {
+            "name": "Ports"
+          },
+          "last_firmware_update_at": {
+            "name": "Last firmware update at"
+          },
+          "last_firmware_update_at_timestamp": {
+            "name": "Last firmware update at (epoch)"
+          },
+          "last_config_applied_at": {
+            "name": "Last config applied at"
+          },
+          "last_config_applied_at_timestamp": {
+            "name": "Last config applied at (epoch)"
+          },
           "booted_at": {
             "name": "Booted at"
           },
           "booted_at_timestamp": {
             "name": "Booted at (epoch)"
           },
+          "details_truncated": {
+            "name": "Details truncated"
+          },
           "purpose": {
             "name": "Purpose",
             "state": {
               "purpose_ap_status": "Shows whether the Firewalla access point is available and exposes its status"
+            }
+          }
+        }
+      },
+      "switch_status": {
+        "name": "Switch Status",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "switch_name": {
+            "name": "Switch name"
+          },
+          "switch_model": {
+            "name": "Switch model"
+          },
+          "firmware_version": {
+            "name": "Firmware version"
+          },
+          "ip_address": {
+            "name": "IP address"
+          },
+          "cpu_usage_percent": {
+            "name": "CPU usage"
+          },
+          "free_memory_percent": {
+            "name": "Free memory"
+          },
+          "uptime_seconds": {
+            "name": "Uptime seconds"
+          },
+          "switch_agent_version": {
+            "name": "Switch agent version"
+          },
+          "switch_live_firmware_version": {
+            "name": "Switch live firmware version"
+          },
+          "poe_budget_util": {
+            "name": "PoE budget utilization"
+          },
+          "uplink_port": {
+            "name": "Uplink port"
+          },
+          "upstream_type": {
+            "name": "Upstream type"
+          },
+          "upstream_mac": {
+            "name": "Upstream MAC"
+          },
+          "upstream_name": {
+            "name": "Upstream name"
+          },
+          "upstream_port": {
+            "name": "Upstream port"
+          },
+          "ports": {
+            "name": "Ports"
+          },
+          "details_truncated": {
+            "name": "Details truncated"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_switch_status": "Shows whether the Firewalla switch is configured and exposes its status"
+            }
+          }
+        }
+      },
+      "switch_health": {
+        "name": "Switch Health",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "healthy": {
+            "name": "Health state"
+          },
+          "details_truncated": {
+            "name": "Details truncated"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_switch_health": "Shows whether the Firewalla switch reports an unhealthy condition"
             }
           }
         }
@@ -694,6 +900,83 @@
       }
     },
     "device_tracker": {
+      "auto_presence": {
+        "name": "{host_name}",
+        "state_attributes": {
+          "integration": {
+            "name": "Integration"
+          },
+          "purpose": {
+            "name": "Purpose",
+            "state": {
+              "purpose_device_tracker_presence": "Shows whether the selected device tracker is currently home or away based on Firewalla router presence"
+            }
+          },
+          "connection_type": {
+            "name": "Connection type"
+          },
+          "host_ip": {
+            "name": "IP address"
+          },
+          "last_active_at": {
+            "name": "Last active"
+          },
+          "last_active_at_timestamp": {
+            "name": "Last active (epoch)"
+          },
+          "network_name": {
+            "name": "Network name"
+          },
+          "host_group": {
+            "name": "Host group"
+          },
+          "away_window_seconds": {
+            "name": "Away window (seconds)"
+          },
+          "dns_hostname": {
+            "name": "DNS hostname"
+          },
+          "dns_domain": {
+            "name": "DNS domain"
+          },
+          "dns_fqdn": {
+            "name": "DNS fully qualified name"
+          },
+          "host_device_type": {
+            "name": "Device type"
+          },
+          "ap_mac": {
+            "name": "AP MAC"
+          },
+          "bssid": {
+            "name": "BSSID"
+          },
+          "access_point": {
+            "name": "Access point"
+          },
+          "ssid": {
+            "name": "SSID"
+          },
+          "band": {
+            "name": "Band"
+          },
+          "is_wired": {
+            "name": "Wired"
+          },
+          "switch_mac": {
+            "name": "Switch MAC"
+          },
+          "switch_name": {
+            "name": "Switch name"
+          },
+          "switch_port": {
+            "name": "Switch port"
+          },
+          "details_truncated": {
+            "name": "Details truncated"
+          }
+        }
+      },
       "presence": {
         "name": "Presence",
         "state_attributes": {
@@ -738,6 +1021,36 @@
           },
           "host_device_type": {
             "name": "Device type"
+          },
+          "ap_mac": {
+            "name": "AP MAC"
+          },
+          "bssid": {
+            "name": "BSSID"
+          },
+          "access_point": {
+            "name": "Access point"
+          },
+          "ssid": {
+            "name": "SSID"
+          },
+          "band": {
+            "name": "Band"
+          },
+          "is_wired": {
+            "name": "Wired"
+          },
+          "switch_mac": {
+            "name": "Switch MAC"
+          },
+          "switch_name": {
+            "name": "Switch name"
+          },
+          "switch_port": {
+            "name": "Switch port"
+          },
+          "details_truncated": {
+            "name": "Details truncated"
           }
         }
       }

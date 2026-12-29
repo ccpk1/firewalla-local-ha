@@ -94,7 +94,13 @@ async def test_runtime_init_payload_requests_inactive_hosts() -> None:
                     "key": "switchTopology",
                     "method": "GET",
                     "path": "/status/wired_station",
-                }
+                },
+                {
+                    "body": {},
+                    "key": "switchInfo",
+                    "method": "GET",
+                    "path": "/status/switch",
+                },
             ],
         },
         "target": "0.0.0.0",
@@ -1021,6 +1027,51 @@ async def test_get_runtime_snapshot_normalizes_host_inventory() -> None:
             emergency_access=False,
         ),
     )
+
+
+@pytest.mark.asyncio
+async def test_normalize_host_inventory_threads_first_found() -> None:
+    """Test firstFound threads into host runtimes with millisecond scaling.
+
+    Booleans, non-positive values and garbage read as absent rather than as
+    an epoch, so a discovery timestamp can never be invented.
+    """
+    async with ClientSession() as session:
+        client = FirewallaApiClient(
+            session=session,
+            host="192.168.200.1",
+            gid="gid-123",
+            eid="eid-123",
+            aid="aid-123",
+            symmetric_key=TEST_SYMMETRIC_KEY,
+            device_name="Home Assistant",
+        )
+        hosts = client._normalize_host_inventory(
+            {
+                "hosts": [
+                    {"mac": "AA:BB:CC:DD:EE:01", "firstFound": 1774285600},
+                    {"mac": "AA:BB:CC:DD:EE:02", "firstFound": 1774285600000},
+                    {"mac": "AA:BB:CC:DD:EE:03", "firstFound": "1774285600"},
+                    {"mac": "AA:BB:CC:DD:EE:04", "firstFound": True},
+                    {"mac": "AA:BB:CC:DD:EE:05", "firstFound": 0},
+                    {"mac": "AA:BB:CC:DD:EE:06", "firstFound": -5},
+                    {"mac": "AA:BB:CC:DD:EE:07", "firstFound": "garbage"},
+                    {"mac": "AA:BB:CC:DD:EE:08"},
+                ]
+            }
+        )
+
+    by_mac = {host.mac: host.first_found for host in hosts}
+    assert by_mac == {
+        "AA:BB:CC:DD:EE:01": 1774285600.0,
+        "AA:BB:CC:DD:EE:02": 1774285600.0,
+        "AA:BB:CC:DD:EE:03": 1774285600.0,
+        "AA:BB:CC:DD:EE:04": None,
+        "AA:BB:CC:DD:EE:05": None,
+        "AA:BB:CC:DD:EE:06": None,
+        "AA:BB:CC:DD:EE:07": None,
+        "AA:BB:CC:DD:EE:08": None,
+    }
 
 
 @pytest.mark.asyncio
@@ -3297,3 +3348,36 @@ async def test_a_malformed_flow_page_raises_rather_than_returning_nothing(
                 target="31",
                 count=300,
             )
+
+
+@pytest.mark.parametrize(
+    ("fan_speed", "expected"),
+    [
+        pytest.param(2500, 2500, id="valid_rpm"),
+        pytest.param("2500", 2500, id="numeric_string"),
+        pytest.param(2500.0, 2500, id="integral_float"),
+        pytest.param(0, 0, id="zero_is_data"),
+        pytest.param(2500.7, None, id="fractional_float_absent"),
+        pytest.param(-1, None, id="negative_sentinel_absent"),
+        pytest.param("bad", None, id="garbage_absent"),
+        pytest.param(True, None, id="bool_absent"),
+        pytest.param(None, None, id="missing_absent"),
+    ],
+)
+async def test_appliance_runtime_parses_fan_speed(
+    fan_speed: object, expected: int | None
+) -> None:
+    """Test fanSpeed parses as a nonnegative integer, sentinels as absent."""
+    async with ClientSession() as session:
+        client = FirewallaApiClient(
+            session=session,
+            host="192.168.200.1",
+            gid="gid-123",
+            eid="eid-123",
+            aid="aid-123",
+            symmetric_key=TEST_SYMMETRIC_KEY,
+            device_name="Home Assistant",
+        )
+        snapshot = client.build_runtime_snapshot({"fanSpeed": fan_speed})
+
+    assert snapshot.appliance_runtime.fan_speed_rpm == expected

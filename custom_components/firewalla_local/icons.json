@@ -6,6 +6,9 @@
       },
       "ap_health": {
         "default": "mdi:heart-pulse"
+      },
+      "switch_health": {
+        "default": "mdi:heart-pulse"
       }
     },
     "sensor": {

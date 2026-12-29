@@ -5,6 +5,7 @@ from __future__ import annotations
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
@@ -29,6 +30,8 @@ from .coordinator import (
     async_migrate_entry_host,
     get_enabled_network_entities,
     get_enabled_ssid_entities,
+    get_enabled_wifi_client_trackers,
+    get_enabled_wired_client_trackers,
     get_llm_tool_mode,
 )
 from .helpers.llm_support import llm_tools_supported
@@ -136,8 +139,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: FirewallaConfigEntry) ->
     await integration_manager.async_reconcile_rule_switch_entities(
         rule_manager.selected_templates
     )
+    known_host_macs = frozenset(
+        {
+            formatted
+            for host in host_manager.get_hosts()
+            if (formatted := dr.format_mac(host.mac))
+        }
+        | {
+            formatted
+            for sta in wireless_manager.get_sta_connections()
+            if (formatted := dr.format_mac(sta.mac))
+        }
+    )
+    wifi_station_macs = frozenset(
+        formatted
+        for sta in wireless_manager.get_sta_connections()
+        if (formatted := dr.format_mac(sta.mac))
+    )
     await integration_manager.async_reconcile_device_tracker_entities(
-        host_manager.configured_device_tracker_macs
+        host_manager.configured_device_tracker_macs,
+        wifi_client_trackers_enabled=get_enabled_wifi_client_trackers(entry.options),
+        wired_client_trackers_enabled=get_enabled_wired_client_trackers(entry.options),
+        known_host_macs=known_host_macs,
+        wifi_station_macs=wifi_station_macs,
     )
     await integration_manager.async_reconcile_speed_test_sensor_entities(
         tuple(wan.uuid for wan in integration_manager.get_available_wans())
@@ -159,6 +183,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: FirewallaConfigEntry) ->
     await integration_manager.async_reconcile_ap_entities(
         tuple(ap.asset_id for ap in wireless_manager.get_access_points())
     )
+    await integration_manager.async_reconcile_switch_health_entities()
     integration_manager.async_reconcile_ap_devices(wireless_manager.get_access_points())
     integration_manager.async_reconcile_tracked_client_devices(
         host_manager.configured_device_tracker_macs,

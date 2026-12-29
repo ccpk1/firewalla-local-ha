@@ -804,3 +804,404 @@ def test_wireless_connections_survive_missing_topology_polls() -> None:
     assert len(manager.get_wireless_connections()) == 1
     manager.handle_refresh(payload_no_topology)
     assert manager.get_wireless_connections() == ()
+
+
+def test_global_sys_config_parses_controller_flags() -> None:
+    """Test globalSysConfig parses controller-wide switch and Wi-Fi flags."""
+    manager = _make_manager()
+    manager.handle_refresh(
+        {
+            "networkConfig": {
+                "apc": {
+                    "globalSysConfig": {
+                        "stp": {"enable": True, "protocol": "rstp"},
+                        "stormControl": True,
+                        "flowControl": False,
+                        "lldpd": {"enabled": True},
+                        "autoSteer": True,
+                        "autoOptimizeWifi": {"enabled": False},
+                        "useDfsChannels": True,
+                    }
+                }
+            }
+        }
+    )
+
+    config = manager.get_global_sys_config()
+
+    assert config is not None
+    assert config.stp_enabled is True
+    assert config.stp_protocol == "rstp"
+    assert config.storm_control is True
+    assert config.flow_control is False
+    assert config.lldp_enabled is True
+    assert config.wifi_auto_steer is True
+    assert config.wifi_auto_optimize is False
+    assert config.wifi_dfs_channels is True
+
+
+def test_global_sys_config_malformed_values_are_absent() -> None:
+    """Test shared-policy coercion on controller flags and missing sections.
+
+    The shared boolean policy accepts ``1``/``"true"`` as True; only values
+    outside that policy are absent, and a missing apc section means no flags.
+    """
+    manager = _make_manager()
+    manager.handle_refresh(
+        {
+            "networkConfig": {
+                "apc": {
+                    "globalSysConfig": {
+                        "stp": {"enable": "yes", "protocol": 5},
+                        "stormControl": 1,
+                        "flowControl": "off",
+                        "lldpd": "bad",
+                        "autoSteer": None,
+                        "autoOptimizeWifi": {"enabled": "true"},
+                        "useDfsChannels": 0,
+                    }
+                }
+            }
+        }
+    )
+
+    config = manager.get_global_sys_config()
+
+    assert config is not None
+    assert config.stp_enabled is True
+    assert config.stp_protocol is None
+    assert config.storm_control is True
+    assert config.flow_control is None
+    assert config.lldp_enabled is None
+    assert config.wifi_auto_steer is None
+    assert config.wifi_auto_optimize is True
+    assert config.wifi_dfs_channels is False
+
+    manager.handle_refresh({"networkConfig": {}})
+    assert manager.get_global_sys_config() is None
+
+
+def test_switch_fields_and_port_settings_parsing() -> None:
+    """Test switch config parses identity, firmware and VLAN port settings."""
+    manager = _make_manager()
+    payload: dict[str, object] = {
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "asset-1": {
+                        "model": "FWSW-B",
+                        "sysConfig": {"name": "Core Switch"},
+                        "ver": "0.6.35",
+                        "ip": "192.0.2.2",
+                        "switchSysConfig": {
+                            "portSettings": {
+                                "1": {
+                                    "pvid": 10,
+                                    "untagged": [10],
+                                    "tagged": [20, 30],
+                                    "app": {"lanUid": "lan-uuid-1"},
+                                },
+                                "2": {
+                                    "pvid": "20",
+                                    "untagged": [1, True, "bad", 2.5],
+                                    "tagged": [False, 10, 20],
+                                },
+                                "bad-port": {"pvid": 10, "untagged": [1], "tagged": []},
+                                "-1": {"pvid": 1, "untagged": [], "tagged": []},
+                                "3": "not-a-dict",
+                                "4": {
+                                    "pvid": True,
+                                    "untagged": "not-a-list",
+                                    "tagged": None,
+                                },
+                            }
+                        },
+                    }
+                }
+            }
+        }
+    }
+    manager.handle_refresh(payload)
+
+    (switch,) = manager.get_access_points()
+    assert manager.is_switch("asset-1") is True
+    assert manager.is_access_point("asset-1") is False
+    assert switch.name == "Core Switch"
+    assert switch.model == "FWSW-B"
+    assert switch.firmware_version == "0.6.35"
+    assert switch.ip_address == "192.0.2.2"
+    assert [setting.port for setting in switch.port_settings] == [1, 2, 4]
+
+    by_port = {setting.port: setting for setting in switch.port_settings}
+    assert by_port[1].pvid == 10
+    assert by_port[1].untagged == (10,)
+    assert by_port[1].tagged == (20, 30)
+    assert by_port[1].lan_uid == "lan-uuid-1"
+    assert by_port[2].pvid == 20
+    assert by_port[2].untagged == (1,)
+    assert by_port[2].tagged == (10, 20)
+    assert by_port[4].pvid is None
+    assert by_port[4].untagged == ()
+    assert by_port[4].tagged == ()
+    assert by_port[4].lan_uid is None
+    assert switch.ports_truncated is False
+
+
+def test_switch_port_keys_canonicalize_digit_aliases() -> None:
+    """Test zero-padded port keys merge with their canonical decimal key."""
+    manager = _make_manager()
+    manager.handle_refresh(
+        {
+            "networkConfig": {
+                "apc": {
+                    "assets": {
+                        "asset-1": {
+                            "model": "FWSW-B",
+                            "sysConfig": {"name": "Core Switch"},
+                            "switchSysConfig": {
+                                "portSettings": {
+                                    "01": {"pvid": 99, "untagged": [], "tagged": []},
+                                    "1": {"pvid": 10, "untagged": [10], "tagged": []},
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+        }
+    )
+
+    (switch,) = manager.get_access_points()
+    assert [setting.port for setting in switch.port_settings] == [1]
+    assert switch.port_settings[0].pvid == 10
+
+
+def test_switch_overlong_port_key_skips_and_flags_truncation() -> None:
+    """Test an overlong configured port key is skipped and flagged."""
+    manager = _make_manager()
+    manager.handle_refresh(
+        {
+            "networkConfig": {
+                "apc": {
+                    "assets": {
+                        "asset-1": {
+                            "model": "FWSW-B",
+                            "sysConfig": {"name": "Core Switch"},
+                            "switchSysConfig": {
+                                "portSettings": {
+                                    "1": {"pvid": 10, "untagged": [10], "tagged": []},
+                                    "1" * 129: {
+                                        "pvid": 1,
+                                        "untagged": [],
+                                        "tagged": [],
+                                    },
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+        }
+    )
+
+    (switch,) = manager.get_access_points()
+    assert [setting.port for setting in switch.port_settings] == [1]
+    assert switch.ports_truncated is True
+
+
+def test_access_point_live_extensions_parse_telemetry() -> None:
+    """Test live AP parsing for uplink MAC, loads, storage, dates and ports."""
+    manager = _make_manager()
+    payload: dict[str, object] = {
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "ap-uid-1": {
+                        "model": "fwap-D",
+                        "sysConfig": {"name": "Lab AP"},
+                    }
+                }
+            }
+        },
+        "assets": {
+            "ap-uid-1": {
+                "mac": "02:00:00:00:01:01",
+                "activeUplink": "eth1.32",
+                "lldp": {
+                    "entries": [
+                        {
+                            "port": "eth0",
+                            "chassis_id": "02:00:00:00:99:01",
+                        },
+                        {
+                            "port": "eth1",
+                            "chassis_id": "7C:10:C9:11:22:33",
+                        },
+                        {
+                            "port": "eth1",
+                            "chassis_id": "not-a-mac",
+                        },
+                    ]
+                },
+                "eths": {
+                    "eth0": {
+                        "connected": False,
+                        "linkState": "down",
+                        "linkSpeed": -1,
+                    },
+                    "eth1": {
+                        "connected": True,
+                        "linkState": "up",
+                        "linkSpeed": 2500,
+                        "txBytes": 1000,
+                        "rxBytes": 2000,
+                    },
+                    "eth2": "bad",
+                },
+                "ecmConnCount": 7,
+                "loadAvg": "0.10 0.20 0.30",
+                "freeOverlayfs": 0.42,
+                "imageLastUpdateTs": 1774285600000,
+                "lastConfigApplyTs": "1774285600",
+            }
+        },
+    }
+    manager.handle_refresh(payload)
+
+    live = manager.get_access_point_live("ap-uid-1")
+    assert live is not None
+    assert live.uplink_mac == "7c:10:c9:11:22:33"
+    assert live.ecm_conn_count == 7
+    assert live.load_1m == 0.10
+    assert live.load_5m == 0.20
+    assert live.load_15m == 0.30
+    assert live.free_storage_percent == 42.0
+    assert live.last_firmware_update == datetime.fromtimestamp(1774285600, tz=UTC)
+    assert live.last_config_applied == datetime.fromtimestamp(1774285600, tz=UTC)
+    assert set(live.ports) == {"eth0", "eth1"}
+    eth0 = live.ports["eth0"]
+    assert eth0.connected is False
+    assert eth0.link_state == "down"
+    assert eth0.link_speed_mbps is None
+    assert eth0.tx_bytes is None
+    eth1 = live.ports["eth1"]
+    assert eth1.connected is True
+    assert eth1.link_state == "up"
+    assert eth1.link_speed_mbps == 2500
+    assert eth1.tx_bytes == 1000
+    assert eth1.rx_bytes == 2000
+
+
+def test_access_point_live_extensions_reject_malformed_values() -> None:
+    """Test live AP extension parsing rejects invalid telemetry without raising."""
+    manager = _make_manager()
+    manager.handle_refresh(
+        {
+            "networkConfig": {
+                "apc": {
+                    "assets": {
+                        "ap-uid-1": {
+                            "model": "fwap-D",
+                            "sysConfig": {"name": "Lab AP"},
+                        }
+                    }
+                }
+            },
+            "assets": {
+                "ap-uid-1": {
+                    "mac": "02:00:00:00:01:01",
+                    "activeUplink": "eth9",
+                    "lldp": {"entries": [{"port": "eth1", "chassis_id": "x"}]},
+                    "ecmConnCount": -1,
+                    "loadAvg": "bad data here",
+                    "freeOverlayfs": 1.5,
+                    "imageLastUpdateTs": 0,
+                    "lastConfigApplyTs": "bad",
+                    "eths": {"eth0": {"connected": "yes", "linkSpeed": 2.5}},
+                }
+            },
+        }
+    )
+
+    live = manager.get_access_point_live("ap-uid-1")
+    assert live is not None
+    assert live.uplink_mac is None
+    assert live.ecm_conn_count is None
+    assert (live.load_1m, live.load_5m, live.load_15m) == (None, None, None)
+    assert live.free_storage_percent is None
+    assert live.last_firmware_update is None
+    assert live.last_config_applied is None
+    assert live.ports["eth0"].connected is True
+    assert live.ports["eth0"].link_speed_mbps is None
+
+
+def test_switch_oversized_digit_port_key_skipped_without_error() -> None:
+    """Test a 4,301-digit port key is skipped instead of raising in int().
+
+    Python refuses converting thousands of digits outright; the parser must
+    skip the absurd key as unknown and keep the valid ports.
+    """
+    manager = _make_manager()
+    manager.handle_refresh(
+        {
+            "networkConfig": {
+                "apc": {
+                    "assets": {
+                        "asset-1": {
+                            "model": "FWSW-B",
+                            "sysConfig": {"name": "Core Switch"},
+                            "switchSysConfig": {
+                                "portSettings": {
+                                    "4" * 4301: {
+                                        "pvid": 10,
+                                        "untagged": [],
+                                        "tagged": [],
+                                    },
+                                    "1": {"pvid": 10, "untagged": [10], "tagged": []},
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+        }
+    )
+
+    (switch,) = manager.get_access_points()
+    assert [setting.port for setting in switch.port_settings] == [1]
+
+
+def test_switch_live_getter_is_singular() -> None:
+    """Test live switch data exposes only the singular per-asset getter."""
+    assert not hasattr(FirewallaWirelessManager, "get_switches_live")
+    assert callable(FirewallaWirelessManager.get_switch_live)
+
+    manager = _make_manager()
+    manager.handle_refresh(
+        {
+            "networkConfig": {
+                "apc": {
+                    "assets": {
+                        "asset-1": {
+                            "model": "FWSW-B",
+                            "sysConfig": {"name": "Core Switch"},
+                        }
+                    }
+                }
+            },
+            "switchInfo": {
+                "info": {
+                    "asset-1": {
+                        "mac": "02:00:00:00:02:01",
+                        "healthy": "Healthy",
+                    }
+                }
+            },
+        }
+    )
+
+    live = manager.get_switch_live("asset-1")
+    assert live is not None
+    assert live.asset_id == "asset-1"
+    assert live.healthy == "Healthy"
+    assert manager.get_switch_live("asset-unknown") is None

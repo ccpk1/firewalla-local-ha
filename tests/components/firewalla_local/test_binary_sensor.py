@@ -10,9 +10,18 @@ from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity_component import async_update_entity
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.firewalla_local.const import (
+    ATTR_ALARM_ACTIVE_COUNT,
+    ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY,
+    ATTR_ALARM_BLOCKED_INBOUND_TODAY,
+    ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT,
+    ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT_TIMESTAMP,
+    ATTR_ALARM_UPNP_MAPPINGS,
+    ATTR_ALARM_WEAK_PASSWORDS,
+    ATTR_AP_ACTIVE_CONNECTIONS,
     ATTR_AP_BACKHAUL_STATE,
     ATTR_AP_BOOTED_AT,
     ATTR_AP_BOOTED_AT_TIMESTAMP,
@@ -31,15 +40,24 @@ from custom_components.firewalla_local.const import (
     ATTR_AP_DISABLE_ACL,
     ATTR_AP_FIRMWARE_VERSION,
     ATTR_AP_FREE_MEMORY_PERCENT,
+    ATTR_AP_FREE_STORAGE_PERCENT,
     ATTR_AP_HEALTHY,
     ATTR_AP_HEALTHY_SINCE_AT,
     ATTR_AP_HEALTHY_SINCE_AT_TIMESTAMP,
+    ATTR_AP_LAST_CONFIG_APPLIED_AT,
+    ATTR_AP_LAST_CONFIG_APPLIED_AT_TIMESTAMP,
+    ATTR_AP_LAST_FIRMWARE_UPDATE_AT,
+    ATTR_AP_LAST_FIRMWARE_UPDATE_AT_TIMESTAMP,
     ATTR_AP_LATENCY_MS,
     ATTR_AP_LED,
+    ATTR_AP_LOAD_1M,
+    ATTR_AP_LOAD_5M,
+    ATTR_AP_LOAD_15M,
     ATTR_AP_MESH_MODE,
     ATTR_AP_MODEL,
     ATTR_AP_NAME,
     ATTR_AP_PAUSE_WIFI,
+    ATTR_AP_PORTS,
     ATTR_AP_RADIO_TEMPERATURE_2G,
     ATTR_AP_RADIO_TEMPERATURE_5G,
     ATTR_AP_RADIO_TEMPERATURE_6G,
@@ -48,10 +66,12 @@ from custom_components.firewalla_local.const import (
     ATTR_AP_TX_POWER_2G,
     ATTR_AP_TX_POWER_5G,
     ATTR_AP_TX_POWER_6G,
+    ATTR_AP_UPLINK_MAC,
     ATTR_AP_UPLINK_SPEED_MBPS,
     ATTR_AP_UPSTREAM_RSSI,
     ATTR_AP_UPSTREAM_RX_RATE,
     ATTR_AP_UPSTREAM_TX_RATE,
+    ATTR_DETAILS_TRUNCATED,
     ATTR_INTEGRATION,
     ATTR_NETWORK_BLOCK_ICMP,
     ATTR_NETWORK_DHCP,
@@ -83,10 +103,36 @@ from custom_components.firewalla_local.const import (
     ATTR_SSID_TRANSMITTED_BYTES_6G,
     ATTR_SSID_VLAN_ID,
     ATTR_SSID_WPA3,
+    ATTR_SWITCH_FIRMWARE_VERSION,
+    ATTR_SWITCH_IP_ADDRESS,
+    ATTR_SWITCH_MODEL,
+    ATTR_SWITCH_NAME,
+    ATTR_SWITCH_PORTS,
+    ATTR_SYSTEM_AUTO_UPGRADE,
     ATTR_SYSTEM_BLUETOOTH_MAC,
+    ATTR_SYSTEM_BOOTED_AT,
+    ATTR_SYSTEM_BOOTED_AT_TIMESTAMP,
+    ATTR_SYSTEM_CURRENT_WAN_USAGE,
+    ATTR_SYSTEM_DISK_USAGE_PERCENT_BY_MOUNT,
+    ATTR_SYSTEM_DOH_KILL_SWITCH,
+    ATTR_SYSTEM_DOH_SERVERS,
+    ATTR_SYSTEM_FAN_SPEED_RPM,
+    ATTR_SYSTEM_FLOW_CONTROL,
+    ATTR_SYSTEM_LLDP_ENABLED,
+    ATTR_SYSTEM_NEW_HOSTS_7D,
+    ATTR_SYSTEM_NEW_HOSTS_24H,
     ATTR_SYSTEM_PORTS,
+    ATTR_SYSTEM_RELEASE_TYPE,
+    ATTR_SYSTEM_REMOTE_SUPPORT,
+    ATTR_SYSTEM_SAFE_SEARCH,
+    ATTR_SYSTEM_STORM_CONTROL,
+    ATTR_SYSTEM_STP_ENABLED,
+    ATTR_SYSTEM_STP_PROTOCOL,
     ATTR_SYSTEM_TIMEZONE,
     ATTR_SYSTEM_WAN_ROUTING,
+    ATTR_SYSTEM_WIFI_AUTO_OPTIMIZE,
+    ATTR_SYSTEM_WIFI_AUTO_STEER,
+    ATTR_SYSTEM_WIFI_DFS_CHANNELS,
     ATTR_WAN_FAILOVER_ACTIVE_WAN,
     ATTR_WAN_FAILOVER_MODE,
     ATTR_WAN_FAILOVER_PRIMARY,
@@ -124,15 +170,22 @@ from custom_components.firewalla_local.const import (
     DOMAIN,
     TRANS_KEY_PURPOSE_WATCHED_DEVICE_CONNECTIVITY,
 )
+from custom_components.firewalla_local.helpers.attribute_budget import (
+    ATTRIBUTE_BUDGET_BYTES,
+    measure_bytes,
+)
 from custom_components.firewalla_local.helpers.device_registry import (
     async_get_entry_device,
 )
 from custom_components.firewalla_local.models import (
+    FirewallaAlarm,
     FirewallaApplianceIdentityInput,
     FirewallaApplianceRuntimeInput,
+    FirewallaDiskUsageInput,
     FirewallaHostRuntime,
     FirewallaRuntimeSnapshot,
 )
+from custom_components.firewalla_local.utils.values import iso_instant
 
 
 def _binary_sensor_state_for_unique_suffix(hass: HomeAssistant, unique_suffix: str):
@@ -1461,8 +1514,18 @@ async def test_system_status_exposes_ports_attribute(
             "link": "up",
             "speed_mbps": 1000,
             "mac": "20:6D:31:01:5E:DD",
+            "duplex": None,
+            "link_drops": None,
+            "errors": None,
         },
-        "eth1": {"link": "down", "speed_mbps": None, "mac": None},
+        "eth1": {
+            "link": "down",
+            "speed_mbps": None,
+            "mac": None,
+            "duplex": None,
+            "link_drops": None,
+            "errors": None,
+        },
     }
     assert system_state.attributes[ATTR_SYSTEM_BLUETOOTH_MAC] == "20:6D:31:FC:1C:56"
     assert system_state.attributes[ATTR_SYSTEM_TIMEZONE] is None
@@ -2725,7 +2788,7 @@ async def test_ap_health_binary_sensor_states_and_reconcile(
 async def test_ap_health_binary_sensor_skips_switches_keeps_status_and_reconciles(
     hass: HomeAssistant,
 ) -> None:
-    """Test switches keep AP status, get no Health, and stale Health is pruned."""
+    """Test switches keep Switch status, get no Health, and stale Health is pruned."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id="license-123",
@@ -2988,3 +3051,1733 @@ async def test_ap_and_ssid_reconcile_retire_old_sensor_entities(
     assert registry.async_get("switch.firewalla_ssid_castle_guest") is not None
     assert registry.async_get("binary_sensor.main_floor_ap_status") is not None
     assert registry.async_get("binary_sensor.main_floor_health") is not None
+
+
+def _gold_ports_payload() -> dict[str, object]:
+    """Return a raw init payload with extended Gold port telemetry."""
+    return {
+        "policyRules": [],
+        "fanSpeed": 2500,
+        "nicStates": {
+            "eth0": {
+                "carrier": "1",
+                "speed": "1000",
+                "address": "20:6D:31:01:5E:DD",
+                "duplex": "full",
+                "linkDown": 3,
+                "rxError": 1,
+                "txError": 2,
+                "crcError": 3,
+            },
+            "eth1": {
+                "carrier": "0",
+                "speed": "-1",
+                "address": "20:6D:31:01:5E:DE",
+                "duplex": "half",
+                "linkDown": 0,
+                "rxError": 0,
+                "txError": "bad",
+                "crcError": 0,
+            },
+        },
+    }
+
+
+def _snapshot_with_runtime(
+    runtime: FirewallaApplianceRuntimeInput,
+) -> FirewallaRuntimeSnapshot:
+    """Return a runtime snapshot carrying the requested appliance runtime."""
+    return FirewallaRuntimeSnapshot(
+        appliance_identity=FirewallaApplianceIdentityInput(
+            host="192.168.200.1",
+            group_name="Firewalla",
+            device_name=None,
+            model="gold",
+            serial_number="serial-123",
+            software_version="1.0.0",
+        ),
+        appliance_runtime=runtime,
+        policy_rules=(),
+        exception_rule_count=0,
+        hosts=(_box_host(),),
+    )
+
+
+async def test_system_status_exposes_ports_with_error_counters(
+    hass: HomeAssistant,
+) -> None:
+    """Test Gold ports publish duplex, link drops and summed errors."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+    )
+    entry.add_to_hass(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_gold_ports_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    system_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_system_status_binary_sensor"
+    )
+    assert system_state is not None
+
+    # Original fields render byte-for-byte; extensions ride alongside.
+    assert system_state.attributes[ATTR_SYSTEM_PORTS] == {
+        "eth0": {
+            "link": "up",
+            "speed_mbps": 1000,
+            "mac": "20:6D:31:01:5E:DD",
+            "duplex": "full",
+            "link_drops": 3,
+            "errors": 6,
+        },
+        # One malformed error counter voids the whole sum, not the record.
+        "eth1": {
+            "link": "down",
+            "speed_mbps": None,
+            "mac": "20:6D:31:01:5E:DE",
+            "duplex": "half",
+            "link_drops": 0,
+            "errors": None,
+        },
+    }
+    # Zero counters are data, not absence.
+    assert system_state.attributes[ATTR_SYSTEM_PORTS]["eth1"]["link_drops"] == 0
+    assert system_state.attributes[ATTR_SYSTEM_FAN_SPEED_RPM] == 2500
+    assert ATTR_DETAILS_TRUNCATED not in system_state.attributes
+
+
+async def test_system_status_exposes_booted_at_and_holds_jitter(
+    hass: HomeAssistant,
+) -> None:
+    """Test booted_at pairs with its epoch twin and holds 60s jitter.
+
+    The boot instant derives from the completed refresh timestamp minus valid
+    uptime, rounded to the minute. A later poll whose candidate moves by at
+    most a minute keeps the previous instant; a larger move republishes.
+    """
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+    )
+    entry.add_to_hass(hass)
+    current = {
+        "snapshot": _snapshot_with_runtime(
+            FirewallaApplianceRuntimeInput(uptime_seconds=3600)
+        )
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            side_effect=lambda *args, **kwargs: current["snapshot"],
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        def _booted_attributes() -> tuple[object, object]:
+            state = _binary_sensor_state_for_unique_suffix(
+                hass, "_system_status_binary_sensor"
+            )
+            assert state is not None
+            return (
+                state.attributes[ATTR_SYSTEM_BOOTED_AT],
+                state.attributes[ATTR_SYSTEM_BOOTED_AT_TIMESTAMP],
+            )
+
+        updated_at = entry.runtime_data.coordinator.last_runtime_data_updated_at
+        assert updated_at is not None
+        expected_epoch = round((updated_at.timestamp() - 3600) / 60) * 60
+        booted_at, booted_at_timestamp = _booted_attributes()
+        assert booted_at_timestamp == expected_epoch
+        assert booted_at == datetime.fromtimestamp(expected_epoch, tz=UTC).isoformat()
+
+        # A 60-second candidate move holds the previous instant.
+        current["snapshot"] = _snapshot_with_runtime(
+            FirewallaApplianceRuntimeInput(uptime_seconds=3660)
+        )
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert _booted_attributes() == (booted_at, booted_at_timestamp)
+
+        # A larger move republishes the new rounded instant.
+        current["snapshot"] = _snapshot_with_runtime(
+            FirewallaApplianceRuntimeInput(uptime_seconds=7200)
+        )
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        moved_at, moved_at_timestamp = _booted_attributes()
+        assert moved_at_timestamp != booted_at_timestamp
+        assert moved_at_timestamp is not None
+        assert (
+            moved_at == datetime.fromtimestamp(moved_at_timestamp, tz=UTC).isoformat()
+        )
+
+        # Missing uptime publishes a missing boot time, never a guess.
+        current["snapshot"] = _snapshot_with_runtime(FirewallaApplianceRuntimeInput())
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert _booted_attributes() == (None, None)
+
+
+def _ap_live_payload() -> dict[str, object]:
+    """Return a raw init payload with a live AP7 access point."""
+    payload = _ap_runtime_payload()
+    assert isinstance(payload["networkConfig"], dict)
+    payload["assets"] = {
+        "20:6D:31:71:1D:D0": {
+            "mac": "02:00:00:00:01:01",
+            "healthy": "Healthy",
+            "activeUplink": "eth1.32",
+            "lldp": {
+                "entries": [
+                    {"port": "eth0", "chassis_id": "02:00:00:00:99:01"},
+                    {"port": "eth1", "chassis_id": "7C:10:C9:11:22:33"},
+                ]
+            },
+            "eths": {
+                "eth0": {"connected": False, "linkState": "down"},
+                "eth1": {
+                    "connected": True,
+                    "linkState": "up",
+                    "linkSpeed": 2500,
+                    "txBytes": 1000,
+                    "rxBytes": 2000,
+                },
+            },
+            "ecmConnCount": 7,
+            "loadAvg": "0.10 0.20 0.30",
+            "freeOverlayfs": 0.42,
+            "imageLastUpdateTs": 1774285600000,
+            "lastConfigApplyTs": 1774285600,
+        }
+    }
+    return payload
+
+
+def _setup_entry(hass: HomeAssistant) -> MockConfigEntry:
+    """Add one config entry; the caller patches the init payload."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+        options={},
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+async def test_ap_status_exposes_live_telemetry_extensions(
+    hass: HomeAssistant,
+) -> None:
+    """Test AP Status publishes uplink MAC, loads, storage, dates and ports."""
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_ap_live_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _binary_sensor_state_for_unique_suffix(
+        hass, "_ap_20:6D:31:71:1D:D0_system_status_binary_sensor"
+    )
+    assert state is not None
+    assert state.attributes[ATTR_AP_UPLINK_MAC] == "7c:10:c9:11:22:33"
+    assert state.attributes[ATTR_AP_ACTIVE_CONNECTIONS] == 7
+    assert state.attributes[ATTR_AP_LOAD_1M] == 0.10
+    assert state.attributes[ATTR_AP_LOAD_5M] == 0.20
+    assert state.attributes[ATTR_AP_LOAD_15M] == 0.30
+    assert state.attributes[ATTR_AP_FREE_STORAGE_PERCENT] == 42.0
+    assert state.attributes[ATTR_AP_PORTS] == {
+        "eth0": {
+            "link": "down",
+            "link_state": "down",
+            "speed_mbps": None,
+            "transmitted_bytes": None,
+            "received_bytes": None,
+        },
+        "eth1": {
+            "link": "up",
+            "link_state": "up",
+            "speed_mbps": 2500,
+            "transmitted_bytes": 1000,
+            "received_bytes": 2000,
+        },
+    }
+    expected_firmware_at = datetime.fromtimestamp(1774285600, tz=UTC).isoformat()
+    assert state.attributes[ATTR_AP_LAST_FIRMWARE_UPDATE_AT] == expected_firmware_at
+    assert state.attributes[ATTR_AP_LAST_FIRMWARE_UPDATE_AT_TIMESTAMP] == 1774285600
+    assert state.attributes[ATTR_AP_LAST_CONFIG_APPLIED_AT] == expected_firmware_at
+    assert state.attributes[ATTR_AP_LAST_CONFIG_APPLIED_AT_TIMESTAMP] == 1774285600
+    assert ATTR_DETAILS_TRUNCATED not in state.attributes
+
+
+async def test_system_status_exposes_controller_flags(
+    hass: HomeAssistant,
+) -> None:
+    """Test System Status publishes controller-wide switch and Wi-Fi flags."""
+    payload = _runtime_payload()
+    network_config = payload.setdefault("networkConfig", {})
+    assert isinstance(network_config, dict)
+    network_config["apc"] = {
+        "globalSysConfig": {
+            "stp": {"enable": True, "protocol": "rstp"},
+            "stormControl": False,
+            "flowControl": True,
+            "lldpd": {"enabled": True},
+            "autoSteer": True,
+            "autoOptimizeWifi": {"enabled": False},
+            "useDfsChannels": True,
+        }
+    }
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _binary_sensor_state_for_unique_suffix(hass, "_system_status_binary_sensor")
+    assert state is not None
+    assert state.attributes[ATTR_SYSTEM_STP_ENABLED] is True
+    assert state.attributes[ATTR_SYSTEM_STP_PROTOCOL] == "rstp"
+    assert state.attributes[ATTR_SYSTEM_STORM_CONTROL] is False
+    assert state.attributes[ATTR_SYSTEM_FLOW_CONTROL] is True
+    assert state.attributes[ATTR_SYSTEM_LLDP_ENABLED] is True
+    assert state.attributes[ATTR_SYSTEM_WIFI_AUTO_STEER] is True
+    assert state.attributes[ATTR_SYSTEM_WIFI_AUTO_OPTIMIZE] is False
+    assert state.attributes[ATTR_SYSTEM_WIFI_DFS_CHANNELS] is True
+
+
+def _wan_usage_payload() -> dict[str, object]:
+    """Return an init payload with WAN usage, duplicate labels and plans."""
+    return {
+        "policyRules": [],
+        "networkConfig": {
+            "interface": {
+                "phy": {
+                    "eth0": {
+                        "meta": {
+                            "name": "WAN",
+                            "type": "wan",
+                            "uuid": "wan-dup-a",
+                        }
+                    },
+                    "eth1": {
+                        "meta": {
+                            "name": "WAN",
+                            "type": "wan",
+                            "uuid": "wan-dup-b",
+                        }
+                    },
+                }
+            }
+        },
+        "networkProfiles": {
+            "wan-dup-a": {"intf": "eth0"},
+            "wan-dup-b": {"intf": "eth1"},
+        },
+        "monthlyDataUsageOnWans": {
+            "wan-dup-a": {"totalDownload": 1_500_000_000, "totalUpload": 500_000_000},
+            "wan-dup-b": {"totalDownload": 333, "totalUpload": None},
+            "wan-zero": {"totalDownload": 0, "totalUpload": 0},
+        },
+        "dataUsagePlan": {
+            "total": 9_999_999,
+            "date": 99,
+            "wanConfs": {
+                "wan-dup-a": {"enable": True, "total": 1_000_000_000, "date": 12},
+                "wan-plan-only": {"enable": True, "total": 100_000, "date": 40},
+            },
+        },
+    }
+
+
+async def test_system_status_joins_wan_usage_with_data_plans(
+    hass: HomeAssistant,
+) -> None:
+    """Test usage labels allocate first and plans join by UUID."""
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_wan_usage_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _binary_sensor_state_for_unique_suffix(hass, "_system_status_binary_sensor")
+    assert state is not None
+    usage = state.attributes[ATTR_SYSTEM_CURRENT_WAN_USAGE]
+    # First duplicate claimant keeps the label; the second falls back to UUID.
+    assert usage["WAN"] == {
+        "download_bytes": 1_500_000_000,
+        "upload_bytes": 500_000_000,
+        "total_bytes": 2_000_000_000,
+        "data_plan": {
+            "total_bytes": 1_000_000_000,
+            "reset_day": 12,
+            "used_percent": 200.0,
+        },
+    }
+    assert usage["wan-dup-b"] == {
+        "download_bytes": 333,
+        "upload_bytes": None,
+        "total_bytes": 333,
+    }
+    assert "data_plan" not in usage["wan-dup-b"]
+    # Zero usage still publishes totals; the plan-only row has null usage.
+    assert usage["wan-zero"]["total_bytes"] == 0
+    assert "data_plan" not in usage["wan-zero"]
+    assert usage["wan-plan-only"] == {
+        "download_bytes": None,
+        "upload_bytes": None,
+        "total_bytes": None,
+        "data_plan": {
+            "total_bytes": 100_000,
+            "reset_day": None,
+            "used_percent": None,
+        },
+    }
+    assert ATTR_DETAILS_TRUNCATED not in state.attributes
+
+
+async def test_system_status_exposes_settings_attributes(
+    hass: HomeAssistant,
+) -> None:
+    """Test System Status publishes box-wide settings branches."""
+    payload = _runtime_payload()
+    payload["dohConfig"] = {
+        "selectedServers": ["https://dns.example/dns-query", ""],
+        "killSwitch": True,
+    }
+    payload["safeSearchConfig"] = {"youtube": "on", "google": "off"}
+    payload["remoteSupport"] = False
+    payload["releaseType"] = "beta"
+    payload["no_auto_upgrade"] = True
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _binary_sensor_state_for_unique_suffix(hass, "_system_status_binary_sensor")
+    assert state is not None
+    assert state.attributes[ATTR_SYSTEM_DOH_SERVERS] == [
+        "https://dns.example/dns-query"
+    ]
+    assert state.attributes[ATTR_SYSTEM_DOH_KILL_SWITCH] is True
+    assert state.attributes[ATTR_SYSTEM_SAFE_SEARCH] == {
+        "youtube": True,
+        "google": False,
+    }
+    assert state.attributes[ATTR_SYSTEM_REMOTE_SUPPORT] is False
+    assert state.attributes[ATTR_SYSTEM_RELEASE_TYPE] == "beta"
+    assert state.attributes[ATTR_SYSTEM_AUTO_UPGRADE] is False
+    assert ATTR_DETAILS_TRUNCATED not in state.attributes
+
+
+async def test_system_status_settings_absent_read_unknown(
+    hass: HomeAssistant,
+) -> None:
+    """Test missing settings branches publish unknown rather than defaults."""
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _binary_sensor_state_for_unique_suffix(hass, "_system_status_binary_sensor")
+    assert state is not None
+    assert state.attributes[ATTR_SYSTEM_DOH_SERVERS] is None
+    assert state.attributes[ATTR_SYSTEM_DOH_KILL_SWITCH] is None
+    assert state.attributes[ATTR_SYSTEM_SAFE_SEARCH] is None
+    assert state.attributes[ATTR_SYSTEM_REMOTE_SUPPORT] is None
+    assert state.attributes[ATTR_SYSTEM_RELEASE_TYPE] is None
+    assert state.attributes[ATTR_SYSTEM_AUTO_UPGRADE] is None
+
+
+def _inventory_host(
+    mac: str,
+    name: str,
+    *,
+    first_found: float | None,
+    last_active: float | None = 5000.0,
+) -> FirewallaHostRuntime:
+    """Return one inventory host with discovery and activity timestamps."""
+    return FirewallaHostRuntime(
+        mac=mac,
+        host_name=name,
+        ip_address=None,
+        group_name=None,
+        network_name=None,
+        connection_type=None,
+        last_active=last_active,
+        download_bytes=None,
+        upload_bytes=None,
+        stale=False,
+        first_found=first_found,
+    )
+
+
+def _security_payload() -> dict[str, object]:
+    """Return an init payload with populated security and UPnP branches."""
+    return {
+        "policyRules": [],
+        "weakPasswordScanResult": {
+            "lastCompletedScanTs": 1774287000,
+            "tasks": {
+                "task-1": {
+                    "state": "complete",
+                    "ets": 100,
+                    "results": [
+                        {"host": "AA:BB:CC:DD:EE:01", "result": [{"user": "root"}]},
+                        {"host": "unknown-box", "result": [{"user": "admin"}]},
+                        {"host": "AA:BB:CC:DD:EE:02", "result": []},
+                    ],
+                }
+            },
+        },
+        "recentBlockStatsAggr": [
+            {
+                "ts": 1774285600,
+                "blockStats": [
+                    {"key": "ads", "destCnt": 10, "deviceCnt": 2},
+                    {"key": "ads", "destCnt": 5, "deviceCnt": 1},
+                ],
+            }
+        ],
+        "dailyInboundBlockStats": [
+            {
+                "ts": 1774285600,
+                "countryCnt": 2,
+                "records": [
+                    {"country": "US", "cnt": 9},
+                    {"country": "DE", "cnt": 4},
+                ],
+            }
+        ],
+        "scan": {
+            "upnp": [
+                {
+                    "enabled": True,
+                    "protocol": "TCP",
+                    "public": {"port": 8080},
+                    "private": {"host": "cam", "port": 80},
+                    "description": "Cam",
+                }
+            ]
+        },
+    }
+
+
+def _snapshot_with_inventory(
+    *hosts: FirewallaHostRuntime, active_alarms: int = 0
+) -> FirewallaRuntimeSnapshot:
+    """Return a snapshot with inventory hosts and an optional active alarm."""
+    alarms = (
+        (
+            FirewallaAlarm(
+                alarm_id="1728",
+                alarm_type="ALARM_INTEL",
+                device_name="new-laptop",
+                message="test alarm",
+                state="active",
+                is_archived=False,
+                fired_at=4999.0,
+                remote_category=None,
+                remote_host=None,
+                remote_ip=None,
+                remote_app=None,
+                remote_region=None,
+                remote_latitude=None,
+                remote_longitude=None,
+                interface_name=None,
+                protocol=None,
+                severity=None,
+            ),
+        )
+        if active_alarms
+        else ()
+    )
+    return FirewallaRuntimeSnapshot(
+        appliance_identity=FirewallaApplianceIdentityInput(
+            host="192.168.200.1",
+            group_name="Firewalla",
+            device_name=None,
+            model="gold",
+            serial_number="serial-123",
+            software_version="1.0.0",
+        ),
+        appliance_runtime=FirewallaApplianceRuntimeInput(),
+        policy_rules=(),
+        exception_rule_count=0,
+        hosts=hosts,
+        alarms=alarms,
+        active_alarm_count=active_alarms,
+    )
+
+
+async def test_alarm_active_exposes_security_summaries(
+    hass: HomeAssistant,
+) -> None:
+    """Test Alarm Active publishes security summaries without changing is_on."""
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_security_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_inventory(
+                _inventory_host("AA:BB:CC:DD:EE:01", "new-laptop", first_found=4990.0),
+                _inventory_host(
+                    "AA:BB:CC:DD:EE:02", "old-server", first_found=-95000.0
+                ),
+                _inventory_host("AA:BB:CC:DD:EE:03", "no-discovery", first_found=None),
+                active_alarms=1,
+            ),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    alarm_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_alarm_active_binary_sensor"
+    )
+    assert alarm_state is not None
+    assert alarm_state.state == STATE_ON
+    assert alarm_state.attributes[ATTR_ALARM_ACTIVE_COUNT] == 1
+    # The inventory MAC resolves to the host label; unknown raw values stay.
+    assert alarm_state.attributes[ATTR_ALARM_WEAK_PASSWORDS] == {
+        "count": 2,
+        "hosts_scanned": 3,
+        "weak_hosts": ["new-laptop", "unknown-box"],
+    }
+    assert alarm_state.attributes[ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT] == iso_instant(
+        1774287000.0
+    )
+    assert (
+        alarm_state.attributes[ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT_TIMESTAMP]
+        == 1774287000.0
+    )
+    assert alarm_state.attributes[ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY] == {
+        "count": 15,
+        "host_count": 2,
+        "by_category": {"ads": {"destinations": 15, "host_count": 2}},
+        "window_start": iso_instant(1774285600.0),
+        "window_start_timestamp": 1774285600.0,
+    }
+    assert alarm_state.attributes[ATTR_ALARM_BLOCKED_INBOUND_TODAY] == {
+        "count": 13,
+        "region_count": 2,
+        "top_regions": [
+            {"region": "US", "count": 9},
+            {"region": "DE", "count": 4},
+        ],
+        "window_start": iso_instant(1774285600.0),
+        "window_start_timestamp": 1774285600.0,
+    }
+    assert alarm_state.attributes[ATTR_ALARM_UPNP_MAPPINGS] == {
+        "count": 1,
+        "mappings": [
+            {
+                "protocol": "TCP",
+                "public_port": 8080,
+                "private_ip": "cam",
+                "private_port": 80,
+                "description": "Cam",
+            }
+        ],
+    }
+    assert ATTR_DETAILS_TRUNCATED not in alarm_state.attributes
+
+    system_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_system_status_binary_sensor"
+    )
+    assert system_state is not None
+    assert system_state.attributes[ATTR_SYSTEM_NEW_HOSTS_24H] == {
+        "count": 1,
+        "window_seconds": 86400,
+        "hosts": ["new-laptop"],
+    }
+    assert system_state.attributes[ATTR_SYSTEM_NEW_HOSTS_7D] == {
+        "count": 2,
+        "window_seconds": 604800,
+        "hosts": ["new-laptop", "old-server"],
+    }
+    assert ATTR_DETAILS_TRUNCATED not in system_state.attributes
+
+
+async def test_alarm_active_is_off_with_security_but_no_alarms(
+    hass: HomeAssistant,
+) -> None:
+    """Test security summaries never drive the alarm predicate."""
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_security_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_inventory(
+                _inventory_host("AA:BB:CC:DD:EE:01", "new-laptop", first_found=4990.0),
+            ),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    alarm_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_alarm_active_binary_sensor"
+    )
+    assert alarm_state is not None
+    assert alarm_state.state == STATE_OFF
+    assert alarm_state.attributes[ATTR_ALARM_ACTIVE_COUNT] == 0
+    assert alarm_state.attributes[ATTR_ALARM_WEAK_PASSWORDS] is not None
+
+
+async def test_alarm_active_missing_branches_are_unknown(
+    hass: HomeAssistant,
+) -> None:
+    """Test absent security branches publish unknown rather than empty."""
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_inventory(
+                _inventory_host(
+                    "AA:BB:CC:DD:EE:01",
+                    "host",
+                    first_found=None,
+                    last_active=None,
+                ),
+            ),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    alarm_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_alarm_active_binary_sensor"
+    )
+    assert alarm_state is not None
+    assert alarm_state.attributes[ATTR_ALARM_WEAK_PASSWORDS] is None
+    assert alarm_state.attributes[ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT] is None
+    assert (
+        alarm_state.attributes[ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT_TIMESTAMP] is None
+    )
+    assert alarm_state.attributes[ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY] is None
+    assert alarm_state.attributes[ATTR_ALARM_BLOCKED_INBOUND_TODAY] is None
+    assert alarm_state.attributes[ATTR_ALARM_UPNP_MAPPINGS] is None
+
+    system_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_system_status_binary_sensor"
+    )
+    assert system_state is not None
+    # No host was ever active, so the windows are unknown rather than empty.
+    assert system_state.attributes[ATTR_SYSTEM_NEW_HOSTS_24H] is None
+    assert system_state.attributes[ATTR_SYSTEM_NEW_HOSTS_7D] is None
+
+
+async def test_system_status_new_hosts_cap_marks_truncation(
+    hass: HomeAssistant,
+) -> None:
+    """Test a >20-host window keeps the full count with a truncation marker."""
+    entry = _setup_entry(hass)
+    hosts = [
+        _inventory_host(
+            f"AA:BB:CC:DD:EE:{index:02d}",
+            f"new-host-{index:02d}",
+            first_found=4990.0,
+        )
+        for index in range(25)
+    ]
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_inventory(*hosts),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    system_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_system_status_binary_sensor"
+    )
+    assert system_state is not None
+    window_24h = system_state.attributes[ATTR_SYSTEM_NEW_HOSTS_24H]
+    assert window_24h["count"] == 25
+    assert len(window_24h["hosts"]) == 20
+    assert system_state.attributes[ATTR_DETAILS_TRUNCATED] is True
+
+
+async def test_system_status_plan_only_wan_labels_bound_and_skip(
+    hass: HomeAssistant,
+) -> None:
+    """Test overlong plan-only WAN labels bound or skip with a marker."""
+    entry = _setup_entry(hass)
+    payload = _runtime_payload()
+    payload["networkConfig"] = {
+        "interface": {
+            "phy": {
+                # The inventory names this plan-only WAN with 129 bytes.
+                "eth0": {
+                    "meta": {
+                        "name": "n" * 129,
+                        "type": "wan",
+                        "uuid": "wan-uuid-long",
+                    }
+                }
+            }
+        }
+    }
+    payload["networkProfiles"] = {"wan-uuid-long": {"intf": "eth0"}}
+    payload["dataUsagePlan"] = {
+        "wanConfs": {
+            "wan-uuid-long": {"enable": True, "total": 1000, "date": 1},
+            # A 200-byte UUID cannot be keyed safely, so it skips entirely.
+            "u" * 200: {"enable": True, "total": 1000, "date": 1},
+        }
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_inventory(
+                _inventory_host("AA:BB:CC:DD:EE:01", "host", first_found=4990.0),
+            ),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    system_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_system_status_binary_sensor"
+    )
+    assert system_state is not None
+    usage = system_state.attributes[ATTR_SYSTEM_CURRENT_WAN_USAGE]
+    # The 129-byte inventory name bounds to the display limit; the 200-byte
+    # UUID row is gone entirely instead of leaving a phantom.
+    assert set(usage) == {"n" * 128}
+    assert usage["n" * 128]["data_plan"] is not None
+    assert "u" * 200 not in usage
+    assert system_state.attributes[ATTR_DETAILS_TRUNCATED] is True
+
+
+def _switch_payload() -> dict[str, object]:
+    """Return a raw init payload with a Firewalla switch and one LAN."""
+    return {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "02:00:00:00:02:01": {
+                        "model": "FWSW-B",
+                        "sysConfig": {"name": "Core Switch"},
+                        "ver": "0.6.35",
+                        "ip": "192.0.2.2",
+                        "switchSysConfig": {
+                            "portSettings": {
+                                "1": {
+                                    "pvid": 10,
+                                    "untagged": [10],
+                                    "tagged": [20, 30],
+                                    "app": {"lanUid": "lan-uuid-1"},
+                                },
+                                "2": {
+                                    "pvid": 1,
+                                    "untagged": [],
+                                    "tagged": [],
+                                },
+                            }
+                        },
+                    }
+                }
+            },
+            "interface": {
+                "vlan": {
+                    "bond0.10": {
+                        "meta": {
+                            "name": "Office LAN",
+                            "uuid": "lan-uuid-1",
+                            "type": "lan",
+                        },
+                        "intf": "bond0",
+                    }
+                }
+            },
+        },
+    }
+
+
+async def test_switch_status_replaces_ap_status_for_switches(
+    hass: HomeAssistant,
+) -> None:
+    """Test switches publish Switch Status with VLAN ports and no AP fields.
+
+    The sensor reuses the existing entry-scoped unique ID, so user entity
+    IDs survive the relabel; only the purpose and switch attributes change.
+    """
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_switch_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _binary_sensor_state_for_unique_suffix(
+        hass, "_ap_02:00:00:00:02:01_system_status_binary_sensor"
+    )
+    assert state is not None
+    assert state.attributes[ATTR_PURPOSE] == "purpose_switch_status"
+    assert state.attributes[ATTR_SWITCH_NAME] == "Core Switch"
+    assert state.attributes[ATTR_SWITCH_MODEL] == "FWSW-B"
+    assert state.attributes[ATTR_SWITCH_FIRMWARE_VERSION] == "0.6.35"
+    assert state.attributes[ATTR_SWITCH_IP_ADDRESS] == "192.0.2.2"
+    assert state.attributes[ATTR_SWITCH_PORTS] == {
+        "1": {
+            "link": None,
+            "speed_mbps": None,
+            "pvid": 10,
+            "untagged": [10],
+            "tagged": [20, 30],
+            "network": "Office LAN",
+        },
+        "2": {
+            "link": None,
+            "speed_mbps": None,
+            "pvid": 1,
+            "untagged": [],
+            "tagged": [],
+            "network": None,
+        },
+    }
+    for ap_radio_key in (
+        "channel_5g",
+        "tx_power",
+        "client_count",
+        "uplink_speed_mbps",
+        "healthy",
+    ):
+        assert ap_radio_key not in state.attributes
+    assert ATTR_DETAILS_TRUNCATED not in state.attributes
+
+
+def _disk_snapshot(*mounts: str) -> FirewallaRuntimeSnapshot:
+    """Return a snapshot carrying disk usage for the requested mounts."""
+    return FirewallaRuntimeSnapshot(
+        appliance_identity=FirewallaApplianceIdentityInput(
+            host="192.168.200.1",
+            group_name="Firewalla",
+            device_name=None,
+            model="gold",
+            serial_number="serial-123",
+            software_version="1.0.0",
+        ),
+        appliance_runtime=FirewallaApplianceRuntimeInput(
+            disk_usages=tuple(
+                FirewallaDiskUsageInput(
+                    mount=mount, capacity_ratio=0.29, used_bytes=None, size_bytes=None
+                )
+                for mount in mounts
+            ),
+        ),
+        policy_rules=(),
+        exception_rule_count=0,
+        hosts=(_box_host(),),
+    )
+
+
+async def test_system_status_picks_up_later_mounts_and_ports(
+    hass: HomeAssistant,
+) -> None:
+    """Test a later refresh publishes a new mount and a new Gold port."""
+    entry = _setup_entry(hass)
+    current: dict[str, object] = {
+        "payload": {
+            "policyRules": [],
+            "nicStates": {"eth0": {"carrier": "1", "speed": "1000"}},
+        },
+        "snapshot": _disk_snapshot("/"),
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            side_effect=lambda *args, **kwargs: current["payload"],
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            side_effect=lambda *args, **kwargs: current["snapshot"],
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        def _system_attributes() -> dict[str, object]:
+            state = _binary_sensor_state_for_unique_suffix(
+                hass, "_system_status_binary_sensor"
+            )
+            assert state is not None
+            return dict(state.attributes)
+
+        assert _system_attributes()[ATTR_SYSTEM_DISK_USAGE_PERCENT_BY_MOUNT] == {
+            "/": 29
+        }
+        assert set(_system_attributes()[ATTR_SYSTEM_PORTS]) == {"eth0"}
+
+        current["payload"] = {
+            "policyRules": [],
+            "nicStates": {
+                "eth0": {"carrier": "1", "speed": "1000"},
+                "eth1": {"carrier": "1", "speed": "2500"},
+            },
+        }
+        current["snapshot"] = _disk_snapshot("/", "/data")
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        assert _system_attributes()[ATTR_SYSTEM_DISK_USAGE_PERCENT_BY_MOUNT] == {
+            "/": 29,
+            "/data": 29,
+        }
+        assert set(_system_attributes()[ATTR_SYSTEM_PORTS]) == {"eth0", "eth1"}
+
+
+async def test_ap_and_switch_pick_up_later_ports(
+    hass: HomeAssistant,
+) -> None:
+    """Test a later refresh publishes a new AP eth and a new switch port."""
+    entry = _setup_entry(hass)
+
+    def _wireless_payload(
+        extra_eth: bool, extra_switch_port: bool
+    ) -> dict[str, object]:
+        eths: dict[str, object] = {
+            "eth0": {"connected": True, "linkState": "up", "linkSpeed": 1000}
+        }
+        if extra_eth:
+            eths["eth1"] = {
+                "connected": True,
+                "linkState": "up",
+                "linkSpeed": 2500,
+            }
+        port_settings: dict[str, object] = {
+            "1": {"pvid": 10, "untagged": [10], "tagged": []}
+        }
+        if extra_switch_port:
+            port_settings["2"] = {"pvid": 1, "untagged": [], "tagged": []}
+        return {
+            "policyRules": [],
+            "networkConfig": {
+                "apc": {
+                    "assets": {
+                        "asset-ap-1": {
+                            "model": "fwap-D",
+                            "sysConfig": {"name": "Main Floor"},
+                        },
+                        "asset-sw-1": {
+                            "model": "FWSW-B",
+                            "sysConfig": {"name": "Core Switch"},
+                            "switchSysConfig": {"portSettings": port_settings},
+                        },
+                    }
+                }
+            },
+            "assets": {
+                "asset-ap-1": {
+                    "mac": "02:00:00:00:01:01",
+                    "healthy": "Healthy",
+                    "eths": eths,
+                }
+            },
+        }
+
+    current: dict[str, object] = {"payload": _wireless_payload(False, False)}
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            side_effect=lambda *args, **kwargs: current["payload"],
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        def _ap_attributes() -> dict[str, object]:
+            state = _binary_sensor_state_for_unique_suffix(
+                hass, "_ap_asset-ap-1_system_status_binary_sensor"
+            )
+            assert state is not None
+            return dict(state.attributes)
+
+        def _switch_attributes() -> dict[str, object]:
+            state = _binary_sensor_state_for_unique_suffix(
+                hass, "_ap_asset-sw-1_system_status_binary_sensor"
+            )
+            assert state is not None
+            return dict(state.attributes)
+
+        assert set(_ap_attributes()[ATTR_AP_PORTS]) == {"eth0"}
+        assert set(_switch_attributes()[ATTR_SWITCH_PORTS]) == {"1"}
+
+        current["payload"] = _wireless_payload(True, True)
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        assert set(_ap_attributes()[ATTR_AP_PORTS]) == {"eth0", "eth1"}
+        assert set(_switch_attributes()[ATTR_SWITCH_PORTS]) == {"1", "2"}
+
+
+async def test_switch_port_without_network_uuid_resolves_no_network(
+    hass: HomeAssistant,
+) -> None:
+    """Test a switch port with an unknown LAN UUID publishes a null network."""
+    entry = _setup_entry(hass)
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "asset-sw-1": {
+                        "model": "FWSW-B",
+                        "sysConfig": {"name": "Core Switch"},
+                        "switchSysConfig": {
+                            "portSettings": {
+                                "1": {
+                                    "pvid": 10,
+                                    "untagged": [10],
+                                    "tagged": [],
+                                    "app": {"lanUid": "missing-lan-uuid"},
+                                }
+                            }
+                        },
+                    }
+                }
+            }
+        },
+    }
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _binary_sensor_state_for_unique_suffix(
+        hass, "_ap_asset-sw-1_system_status_binary_sensor"
+    )
+    assert state is not None
+    assert state.attributes[ATTR_SWITCH_PORTS] == {
+        "1": {
+            "link": None,
+            "speed_mbps": None,
+            "pvid": 10,
+            "untagged": [10],
+            "tagged": [],
+            "network": None,
+        }
+    }
+
+
+async def test_system_status_zero_fan_speed_is_data(
+    hass: HomeAssistant,
+) -> None:
+    """Test a zero fan reading publishes 0 RPM, not absence."""
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value={"policyRules": [], "fanSpeed": 0}),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _binary_sensor_state_for_unique_suffix(hass, "_system_status_binary_sensor")
+    assert state is not None
+    assert state.attributes[ATTR_SYSTEM_FAN_SPEED_RPM] == 0
+
+
+async def test_switch_long_network_label_truncates_with_marker(
+    hass: HomeAssistant,
+) -> None:
+    """Test a 129-byte network label truncates to the bound and marks."""
+    entry = _setup_entry(hass)
+    payload = _switch_payload()
+    network_config = payload["networkConfig"]
+    assert isinstance(network_config, dict)
+    interface = network_config["interface"]
+    assert isinstance(interface, dict)
+    vlan = interface["vlan"]
+    assert isinstance(vlan, dict)
+    bond = vlan["bond0.10"]
+    assert isinstance(bond, dict)
+    meta = bond["meta"]
+    assert isinstance(meta, dict)
+    meta["name"] = "y" * 129
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _binary_sensor_state_for_unique_suffix(
+        hass, "_ap_02:00:00:00:02:01_system_status_binary_sensor"
+    )
+    assert state is not None
+    network = state.attributes[ATTR_SWITCH_PORTS]["1"]["network"]
+    assert isinstance(network, str)
+    assert len(network.encode("utf-8")) <= 128
+    assert len("y" * 129) > 128
+    assert state.attributes[ATTR_DETAILS_TRUNCATED] is True
+
+
+async def test_ap_long_interface_identifier_skips_with_marker(
+    hass: HomeAssistant,
+) -> None:
+    """Test a 129-byte AP interface identifier is skipped, not shortened."""
+    entry = _setup_entry(hass)
+    payload = _ap_live_payload()
+    assets = payload["assets"]
+    assert isinstance(assets, dict)
+    live = assets["20:6D:31:71:1D:D0"]
+    assert isinstance(live, dict)
+    eths = live["eths"]
+    assert isinstance(eths, dict)
+    eths["e" * 129] = {"connected": True, "linkState": "up", "linkSpeed": 2500}
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _binary_sensor_state_for_unique_suffix(
+        hass, "_ap_20:6D:31:71:1D:D0_system_status_binary_sensor"
+    )
+    assert state is not None
+    assert "e" * 129 not in state.attributes[ATTR_AP_PORTS]
+    assert set(state.attributes[ATTR_AP_PORTS]) == {"eth0", "eth1"}
+    assert state.attributes[ATTR_DETAILS_TRUNCATED] is True
+
+
+async def test_ap_pre_existing_attributes_survive_oversized_payload(
+    hass: HomeAssistant,
+) -> None:
+    """Test shedding keeps original AP attributes when additions overflow.
+
+    Roughly 11.9 kB of pre-existing telemetry fits once the new additions
+    suppress as one group; original rows publish intact with the marker set.
+    """
+    entry = _setup_entry(hass)
+    payload = _ap_live_payload()
+    assets = payload["assets"]
+    assert isinstance(assets, dict)
+    live = assets["20:6D:31:71:1D:D0"]
+    assert isinstance(live, dict)
+    live["upstreamRSSIs"] = [-55] * 935
+    live["upstreamRxRates"] = [100] * 935
+    live["upstreamTxRates"] = [100] * 935
+    live.pop("eths", None)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _binary_sensor_state_for_unique_suffix(
+        hass, "_ap_20:6D:31:71:1D:D0_system_status_binary_sensor"
+    )
+    assert state is not None
+    assert state.attributes[ATTR_DETAILS_TRUNCATED] is True
+    assert state.attributes[ATTR_AP_UPSTREAM_RSSI] == [-55] * 935
+    assert state.attributes[ATTR_AP_UPSTREAM_RX_RATE] == [100] * 935
+    assert state.attributes[ATTR_AP_UPSTREAM_TX_RATE] == [100] * 935
+    for addition in (
+        ATTR_AP_UPLINK_MAC,
+        ATTR_AP_ACTIVE_CONNECTIONS,
+        ATTR_AP_LOAD_1M,
+        ATTR_AP_PORTS,
+    ):
+        assert addition not in state.attributes
+    assert measure_bytes(dict(state.attributes)) <= ATTRIBUTE_BUDGET_BYTES
+
+
+async def test_switch_status_merges_configured_and_live_ports(
+    hass: HomeAssistant,
+) -> None:
+    """Test Switch Status unions config and live keys with numeric order."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="license-123",
+        title="Firewalla (192.168.200.1)",
+        data={
+            CONF_LICENSE: "license-123",
+            CONF_HOST: "192.168.200.1",
+            CONF_GID: "gid-123",
+            CONF_EID: "eid-123",
+            CONF_AID: "aid-123",
+            CONF_SYMMETRIC_KEY: "symmetric-key",
+        },
+    )
+    entry.add_to_hass(hass)
+
+    payload: dict[str, object] = {
+        "policyRules": [],
+        "networkConfig": {
+            "apc": {
+                "assets": {
+                    "asset-sw-9": {
+                        "model": "FWSW-B",
+                        "sysConfig": {"name": "Merge Switch"},
+                        "switchSysConfig": {
+                            "portSettings": {
+                                "1": {
+                                    "pvid": 10,
+                                    "untagged": [10],
+                                    "tagged": [20],
+                                    "app": {"lanUid": "lan-uuid-9"},
+                                },
+                                "2": {"pvid": 1, "untagged": [], "tagged": []},
+                            }
+                        },
+                    }
+                }
+            },
+            "interface": {
+                "vlan": {
+                    "bond0.10": {
+                        "meta": {
+                            "name": "Office LAN",
+                            "uuid": "lan-uuid-9",
+                            "type": "lan",
+                        },
+                        "intf": "bond0",
+                    }
+                }
+            },
+        },
+        "switchInfo": {
+            "info": {
+                "asset-sw-9": {
+                    "mac": "02:00:00:00:09:01",
+                    "healthy": "Healthy",
+                    "version": "1.12.0",
+                    "systemStatus": {
+                        "firmwareVersion": "1.12.0",
+                        "budgetUtil": 60,
+                    },
+                    "ports": [
+                        {"port": "1", "linkUp": True, "linkSpeed": 2500},
+                        {"port": "2", "linkUp": False, "linkSpeed": 1000},
+                        {"port": "sfp+", "linkUp": True, "linkSpeed": 10000},
+                    ],
+                }
+            },
+            "errors": [],
+        },
+    }
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    status_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_ap_asset-sw-9_system_status_binary_sensor"
+    )
+
+    assert status_state is not None
+    ports = status_state.attributes[ATTR_SWITCH_PORTS]
+    # Merged record: live link/speed plus configured VLAN fields.
+    assert ports["1"] == {
+        "link": "up",
+        "speed_mbps": 2500,
+        "pvid": 10,
+        "untagged": [10],
+        "tagged": [20],
+        "network": "Office LAN",
+    }
+    # Down live link forces the reported speed to null.
+    assert ports["2"]["link"] == "down"
+    assert ports["2"]["speed_mbps"] is None
+    assert ports["2"]["pvid"] == 1
+    # Live-only labels sort after digit keys and omit VLAN fields.
+    assert ports["sfp+"] == {"link": "up", "speed_mbps": 10000}
+    assert list(ports) == ["1", "2", "sfp+"]
+
+
+async def test_overlong_category_and_engine_keys_skip_cleanly(
+    hass: HomeAssistant,
+) -> None:
+    """Overlong identity keys skip with a marker instead of colliding."""
+    prefix = "c" * 128
+    entry = _setup_entry(hass)
+    payload = _security_payload()
+    payload["recentBlockStatsAggr"] = [
+        {
+            "ts": 1774285600,
+            "blockStats": [
+                {"key": prefix, "destCnt": 8, "deviceCnt": 1},
+                {"key": prefix + "x", "destCnt": 3, "deviceCnt": 1},
+            ],
+        }
+    ]
+    payload["safeSearchConfig"] = {"y" * 129: True, "google": False}
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_inventory(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    alarm_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_alarm_active_binary_sensor"
+    )
+    destinations = alarm_state.attributes[ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY]
+    assert destinations["count"] == 11
+    assert destinations["by_category"] == {prefix: {"destinations": 8, "host_count": 1}}
+    assert alarm_state.attributes[ATTR_DETAILS_TRUNCATED] is True
+
+    system_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_system_status_binary_sensor"
+    )
+    assert system_state.attributes[ATTR_SYSTEM_SAFE_SEARCH] == {"google": False}
+    assert system_state.attributes[ATTR_DETAILS_TRUNCATED] is True
+
+
+async def test_out_of_range_epochs_read_as_absent(hass: HomeAssistant) -> None:
+    """Epochs outside datetime range surface as nulls, never ValueError."""
+    huge = 10**18
+    entry = _setup_entry(hass)
+    payload = _security_payload()
+    payload["recentBlockStatsAggr"] = [
+        {"ts": huge, "stats": [{"dest": "x.example", "destCnt": 5}]}
+    ]
+    payload["dailyInboundBlockStats"] = [
+        {"ts": huge, "topCountry": [{"country": "US", "cnt": 3}]}
+    ]
+    payload["weakPasswordScanResult"]["lastCompletedScanTs"] = huge
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_inventory(_box_host(), active_alarms=1),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    alarm_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_alarm_active_binary_sensor"
+    )
+    assert alarm_state.attributes[ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY] is None
+    assert alarm_state.attributes[ATTR_ALARM_BLOCKED_INBOUND_TODAY] is None
+    assert alarm_state.attributes[ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT] is None
+    assert (
+        alarm_state.attributes[ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT_TIMESTAMP] is None
+    )
+
+
+async def test_repeated_reads_share_derived_indexes(hass: HomeAssistant) -> None:
+    """Entity refreshes reuse warm derived indexes instead of rebuilding them."""
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_security_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_inventory(
+                _inventory_host("AA:BB:CC:DD:EE:01", "new-laptop", first_found=4990.0),
+                active_alarms=1,
+            ),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    manager = entry.runtime_data.integration_manager
+    system_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_system_status_binary_sensor"
+    )
+    alarm_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_alarm_active_binary_sensor"
+    )
+    with (
+        patch.object(
+            manager, "_collect_networks", wraps=manager._collect_networks
+        ) as collect_spy,
+        patch.object(
+            manager,
+            "_build_weak_password_summary",
+            wraps=manager._build_weak_password_summary,
+        ) as weak_spy,
+    ):
+        await async_update_entity(hass, system_state.entity_id)
+        await async_update_entity(hass, alarm_state.entity_id)
+    assert collect_spy.call_count == 0
+    assert weak_spy.call_count == 0
+
+
+async def test_invalid_only_block_windows_publish_unknown_counts(
+    hass: HomeAssistant,
+) -> None:
+    """Windows without a valid counter publish null counts, not zero."""
+    entry = _setup_entry(hass)
+    payload = _security_payload()
+    payload["recentBlockStatsAggr"] = [
+        {
+            "ts": 1774285600,
+            "blockStats": [{"key": "ads", "deviceCnt": 3}],
+        }
+    ]
+    payload["dailyInboundBlockStats"] = [
+        {
+            "ts": 1774285600,
+            "countryCnt": 1,
+            "records": [{"country": "US"}],
+        }
+    ]
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_inventory(_box_host(), active_alarms=1),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    alarm_state = _binary_sensor_state_for_unique_suffix(
+        hass, "_alarm_active_binary_sensor"
+    )
+    destinations = alarm_state.attributes[ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY]
+    assert destinations["count"] is None
+    assert destinations["by_category"] == {
+        "ads": {"destinations": None, "host_count": 3}
+    }
+    inbound = alarm_state.attributes[ATTR_ALARM_BLOCKED_INBOUND_TODAY]
+    assert inbound["count"] is None
+
+
+def _ap_status_entity(hass: HomeAssistant, asset_id: str):
+    """Return the AP/switch status entity object for one asset."""
+    entity_comp = hass.data["entity_components"]["binary_sensor"]
+    for entity in entity_comp.entities:
+        if entity.unique_id.endswith(f"_ap_{asset_id}_system_status_binary_sensor"):
+            return entity
+    raise AssertionError(f"no status entity for asset {asset_id}")
+
+
+async def test_ap_and_switch_device_info_has_no_connections(
+    hass: HomeAssistant,
+) -> None:
+    """Status anchors identify by device ID only; MACs never bypass checks."""
+    payload = _ap_live_payload()
+    network_config = payload["networkConfig"]
+    assert isinstance(network_config, dict)
+    network_config["apc"] = {
+        "assets": {
+            "02:00:00:00:01:01": {
+                "model": "fwap-D",
+                "sysConfig": {"name": "Main Floor"},
+            }
+        }
+    }
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    manager = entry.runtime_data.integration_manager
+    entity = _ap_status_entity(hass, "02:00:00:00:01:01")
+    info = dict(entity.device_info)
+    assert info["identifiers"] == {
+        manager.build_ap_device_identifier("02:00:00:00:01:01")
+    }
+    # The live MAC (02:00:00:00:01:01 asset, live 02:00:00:00:01:01) joins
+    # through guarded reconciliation, never through device_info.
+    assert "connections" not in info
