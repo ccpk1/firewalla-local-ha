@@ -2327,3 +2327,129 @@ def test_booted_at_computed_at_refresh_regardless_of_reads(freezer) -> None:
     )
     assert second.booted_at == datetime(2026, 6, 22, 0, 34, tzinfo=UTC)
     assert second.booted_at != first.booted_at
+
+
+def _wan_plan_manager(
+    raw_usage: object, raw_plan: object
+) -> FirewallaIntegrationManager:
+    """Return a manager whose init payload carries usage and plan branches."""
+    manager = _build_manager(_talker_snapshot())
+    payload = dict(manager.coordinator.last_init_payload)
+    payload["monthlyDataUsageOnWans"] = raw_usage
+    payload["dataUsagePlan"] = raw_plan
+    manager.coordinator.last_init_payload = payload
+    return manager
+
+
+def test_get_wan_data_plans_keeps_enabled_positive_plans() -> None:
+    """Test plans keep enabled positive rows and normalize reset days."""
+    manager = _wan_plan_manager(
+        {},
+        {
+            "total": 9_999_999,
+            "date": 99,
+            "wanConfs": {
+                "wan-1": {"enable": True, "total": 1_000_000_000, "date": 12},
+                "wan-2": {"enable": False, "total": 500, "date": 1},
+                "wan-3": {"enable": True, "total": 0, "date": 5},
+                "wan-4": {"enable": True, "total": "garbage", "date": 5},
+                "wan-5": {"enable": True, "total": "750", "date": 99},
+                "wan-6": {"enable": "yes", "total": 100, "date": "3"},
+                "": {"enable": True, "total": 100, "date": 1},
+                "wan-9": "not-a-mapping",
+            },
+        },
+    )
+
+    plans = manager.get_wan_data_plans()
+
+    assert [(plan.wan_uuid, plan.total_bytes, plan.reset_day) for plan in plans] == [
+        ("wan-5", 750, None),
+        ("wan-6", 100, 3),
+        ("wan-1", 1_000_000_000, 12),
+    ]
+    assert plans[2].wan_name == "WAN-ONE"
+
+
+def test_get_wan_data_plans_ignores_missing_and_malformed_branches() -> None:
+    """Test absent or malformed plan branches yield no plans."""
+    assert _wan_plan_manager({}, None).get_wan_data_plans() == ()
+    assert _wan_plan_manager({}, []).get_wan_data_plans() == ()
+    assert _wan_plan_manager({}, {}).get_wan_data_plans() == ()
+    assert _wan_plan_manager({}, {"wanConfs": []}).get_wan_data_plans() == ()
+    assert _wan_plan_manager({}, {"total": 10, "date": 1}).get_wan_data_plans() == ()
+
+
+def test_get_system_settings_absent_branches_are_unknown() -> None:
+    """Test a payload without settings branches reports every setting unknown."""
+    manager = _build_manager(_talker_snapshot())
+    manager.coordinator.last_init_payload = {}
+
+    settings = manager.get_system_settings()
+
+    assert settings.doh_servers is None
+    assert settings.doh_kill_switch is None
+    assert settings.safe_search is None
+    assert settings.remote_support is None
+    assert settings.release_type is None
+    assert settings.auto_upgrade is None
+
+
+def test_get_system_settings_parses_all_branches() -> None:
+    """Test every settings branch normalizes its own encoding."""
+    manager = _build_manager(_talker_snapshot())
+    manager.coordinator.last_init_payload = {
+        "dohConfig": {
+            "selectedServers": ["https://dns.example/dns-query", "", "   ", 5],
+            "killSwitch": "true",
+        },
+        "safeSearchConfig": {
+            "google": "ON",
+            "bing": False,
+            "duckduckgo": "off",
+            "dropped": "maybe",
+            "  ": True,
+        },
+        "remoteSupport": 1,
+        "releaseType": " beta ",
+        "no_auto_upgrade": True,
+    }
+
+    settings = manager.get_system_settings()
+
+    assert settings.doh_servers == ("https://dns.example/dns-query",)
+    assert settings.doh_kill_switch is True
+    assert settings.safe_search == {"google": True, "bing": False, "duckduckgo": False}
+    assert settings.remote_support is True
+    assert settings.release_type == "beta"
+    assert settings.auto_upgrade is False
+
+
+def test_get_system_settings_empty_safe_search_stays_empty() -> None:
+    """Test an empty safe-search map is a known empty policy, not unknown."""
+    manager = _build_manager(_talker_snapshot())
+    manager.coordinator.last_init_payload = {
+        "safeSearchConfig": {},
+        "no_auto_upgrade": False,
+    }
+
+    settings = manager.get_system_settings()
+
+    assert settings.safe_search == {}
+    assert settings.auto_upgrade is True
+
+
+def test_get_system_settings_unusable_safe_search_is_unknown() -> None:
+    """Test all-invalid safe-search entries read as unknown, not empty."""
+    manager = _build_manager(_talker_snapshot())
+    manager.coordinator.last_init_payload = {
+        "safeSearchConfig": {"google": "maybe", "bing": 7},
+        "dohConfig": {"selectedServers": "not-a-list"},
+        "no_auto_upgrade": "garbage",
+    }
+
+    settings = manager.get_system_settings()
+
+    assert settings.safe_search is None
+    assert settings.doh_servers is None
+    assert settings.auto_upgrade is None

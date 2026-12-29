@@ -292,6 +292,24 @@
           "timezone": {
             "name": "Timezone"
           },
+          "doh_servers": {
+            "name": "DoH servers"
+          },
+          "doh_kill_switch": {
+            "name": "DoH kill switch"
+          },
+          "safe_search": {
+            "name": "Safe search"
+          },
+          "remote_support": {
+            "name": "Remote support"
+          },
+          "release_type": {
+            "name": "Release type"
+          },
+          "auto_upgrade": {
+            "name": "Auto upgrade"
+          },
           "stp_enabled": {
             "name": "Spanning tree enabled"
           },

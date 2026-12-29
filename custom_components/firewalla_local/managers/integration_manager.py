@@ -55,6 +55,7 @@ from ..models import (
     FirewallaSpeedTestResult,
     FirewallaSystemInfo,
     FirewallaSystemPortState,
+    FirewallaSystemSettings,
     FirewallaSystemStatus,
     FirewallaUsageHistoryDeviceUsage,
     FirewallaUsageHistoryEntry,
@@ -63,6 +64,7 @@ from ..models import (
     FirewallaUsageHistorySlot,
     FirewallaUsageHistoryTarget,
     FirewallaUsageHistoryView,
+    FirewallaWanDataPlan,
     FirewallaWanDataUsage,
     FirewallaWanDataUsagePeriod,
     FirewallaWanDataUsageReport,
@@ -117,6 +119,26 @@ ORPHAN_POLICY_RETAIN_UNAVAILABLE_UNTIL_DESELECTED: Final = (
 )
 _DEFAULT_BOX_NAME: Final = "Firewalla"
 _RAW_MONTHLY_WAN_USAGE_KEY: Final = "monthlyDataUsageOnWans"
+_RAW_WAN_DATA_PLAN_KEY: Final = "dataUsagePlan"
+_RAW_WAN_PLAN_CONFS_KEY: Final = "wanConfs"
+_RAW_WAN_PLAN_ENABLE_KEY: Final = "enable"
+_RAW_WAN_PLAN_TOTAL_KEY: Final = "total"
+_RAW_WAN_PLAN_RESET_DAY_KEY: Final = "date"
+_RAW_DOH_CONFIG_KEY: Final = "dohConfig"
+_RAW_DOH_SELECTED_SERVERS_KEY: Final = "selectedServers"
+_RAW_DOH_KILL_SWITCH_KEY: Final = "killSwitch"
+_RAW_SAFE_SEARCH_CONFIG_KEY: Final = "safeSearchConfig"
+_RAW_SAFE_SEARCH_ON_VALUE: Final = "on"
+_RAW_SAFE_SEARCH_OFF_VALUE: Final = "off"
+_RAW_REMOTE_SUPPORT_KEY: Final = "remoteSupport"
+_RAW_RELEASE_TYPE_KEY: Final = "releaseType"
+_RAW_NO_AUTO_UPGRADE_KEY: Final = "no_auto_upgrade"
+_RAW_WEAK_PASSWORD_SCAN_KEY: Final = "weakPasswordScanResult"
+_RAW_LAST_COMPLETED_SCAN_TS_KEY: Final = "lastCompletedScanTs"
+_RAW_RECENT_BLOCK_STATS_KEY: Final = "recentBlockStatsAggr"
+_RAW_DAILY_INBOUND_BLOCK_STATS_KEY: Final = "dailyInboundBlockStats"
+_RAW_SCAN_KEY: Final = "scan"
+_RAW_UPNP_KEY: Final = "upnp"
 _RAW_WAN_INTERFACE_NAME_KEY: Final = "wan_intf_name"
 _RAW_WAN_INTERFACE_UUID_KEY: Final = "wan_intf_uuid"
 _WEEK_START_MONDAY: Final = 0
@@ -529,6 +551,133 @@ class FirewallaIntegrationManager(FirewallaBaseManager):
             _RAW_MONTHLY_WAN_USAGE_KEY
         )
         return self._build_current_wan_usage_summaries(raw_usage, wan_uuid=wan_uuid)
+
+    def get_wan_data_plans(
+        self,
+        *,
+        wan_uuid: str | None = None,
+    ) -> tuple[FirewallaWanDataPlan, ...]:
+        """Return enabled data plans with a positive total, by UUID join key."""
+        raw_plan = (self.coordinator.last_init_payload or {}).get(
+            _RAW_WAN_DATA_PLAN_KEY
+        )
+        return self._build_wan_data_plans(raw_plan, wan_uuid=wan_uuid)
+
+    def _build_wan_data_plans(
+        self,
+        raw_plan: object,
+        *,
+        wan_uuid: str | None = None,
+    ) -> tuple[FirewallaWanDataPlan, ...]:
+        """Build normalized data plans from the raw ``dataUsagePlan`` branch."""
+        if not isinstance(raw_plan, Mapping):
+            return ()
+        raw_confs = raw_plan.get(_RAW_WAN_PLAN_CONFS_KEY)
+        if not isinstance(raw_confs, Mapping):
+            return ()
+
+        wan_name_by_uuid = {wan.uuid: wan.name for wan in self.get_available_wans()}
+        plans: list[FirewallaWanDataPlan] = []
+        for raw_plan_uuid, raw_conf in raw_confs.items():
+            if not isinstance(raw_plan_uuid, str) or not raw_plan_uuid:
+                continue
+            if wan_uuid is not None and raw_plan_uuid != wan_uuid:
+                continue
+            if not isinstance(raw_conf, Mapping):
+                continue
+            if normalized_bool(raw_conf.get(_RAW_WAN_PLAN_ENABLE_KEY)) is not True:
+                continue
+            total_bytes = self._optional_int(raw_conf.get(_RAW_WAN_PLAN_TOTAL_KEY))
+            if total_bytes is None or total_bytes <= 0:
+                continue
+            reset_day = self._optional_int(raw_conf.get(_RAW_WAN_PLAN_RESET_DAY_KEY))
+            if reset_day is not None and not 1 <= reset_day <= 31:
+                reset_day = None
+            plans.append(
+                FirewallaWanDataPlan(
+                    wan_uuid=raw_plan_uuid,
+                    wan_name=wan_name_by_uuid.get(raw_plan_uuid, raw_plan_uuid),
+                    total_bytes=total_bytes,
+                    reset_day=reset_day,
+                )
+            )
+
+        return tuple(
+            sorted(
+                plans,
+                key=lambda plan: (
+                    (plan.wan_name or "").casefold(),
+                    plan.wan_uuid,
+                ),
+            )
+        )
+
+    def get_system_settings(self) -> FirewallaSystemSettings:
+        """Return normalized box-wide settings from the coordinator payload."""
+        payload = self.coordinator.last_init_payload or {}
+        raw_doh_config = payload.get(_RAW_DOH_CONFIG_KEY)
+        raw_kill_switch = (
+            raw_doh_config.get(_RAW_DOH_KILL_SWITCH_KEY)
+            if isinstance(raw_doh_config, Mapping)
+            else None
+        )
+        return FirewallaSystemSettings(
+            doh_servers=self._build_doh_servers(raw_doh_config),
+            doh_kill_switch=self._optional_bool(raw_kill_switch),
+            safe_search=self._build_safe_search(
+                payload.get(_RAW_SAFE_SEARCH_CONFIG_KEY)
+            ),
+            remote_support=self._optional_bool(payload.get(_RAW_REMOTE_SUPPORT_KEY)),
+            release_type=self._optional_string(payload.get(_RAW_RELEASE_TYPE_KEY)),
+            auto_upgrade=self._build_auto_upgrade(
+                payload.get(_RAW_NO_AUTO_UPGRADE_KEY)
+            ),
+        )
+
+    @staticmethod
+    def _build_doh_servers(raw_doh_config: object) -> tuple[str, ...] | None:
+        """Return selected DoH servers, or ``None`` when the branch is absent."""
+        if not isinstance(raw_doh_config, Mapping):
+            return None
+        raw_servers = raw_doh_config.get(_RAW_DOH_SELECTED_SERVERS_KEY)
+        if not isinstance(raw_servers, list):
+            return None
+        return tuple(
+            server
+            for raw_server in raw_servers
+            if (server := normalized_string(raw_server)) is not None
+        )
+
+    @staticmethod
+    def _build_safe_search(raw_config: object) -> dict[str, bool] | None:
+        """Return per-engine safe-search flags, or ``None`` when unusable."""
+        if not isinstance(raw_config, Mapping):
+            return None
+        parsed: dict[str, bool] = {}
+        for raw_engine, raw_value in raw_config.items():
+            engine = normalized_string(raw_engine)
+            if engine is None:
+                continue
+            if isinstance(raw_value, bool):
+                parsed[engine] = raw_value
+                continue
+            if isinstance(raw_value, str):
+                lowered = raw_value.strip().casefold()
+                if lowered == _RAW_SAFE_SEARCH_ON_VALUE:
+                    parsed[engine] = True
+                elif lowered == _RAW_SAFE_SEARCH_OFF_VALUE:
+                    parsed[engine] = False
+        if parsed or not raw_config:
+            return parsed
+        return None
+
+    @staticmethod
+    def _build_auto_upgrade(raw_no_auto_upgrade: object) -> bool | None:
+        """Return whether the box may auto-upgrade, inverse of the raw flag."""
+        no_auto_upgrade = normalized_bool(raw_no_auto_upgrade)
+        if no_auto_upgrade is None:
+            return None
+        return not no_auto_upgrade
 
     async def async_get_wan_usage_reports(
         self,

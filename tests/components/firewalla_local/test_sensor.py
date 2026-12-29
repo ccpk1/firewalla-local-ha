@@ -419,8 +419,18 @@ async def test_sensor_setup_exposes_system_status_and_wan_speed_test_entities(
         "eth1": "23.245.207.180",
     }
     assert system_state.attributes[ATTR_SYSTEM_CURRENT_WAN_USAGE] == {
-        "WAN-ONE": {"download_bytes": 3072, "upload_bytes": 1280},
-        "WAN-TWO": {"download_bytes": 900, "upload_bytes": 450},
+        "WAN-ONE": {
+            "download_bytes": 3072,
+            "upload_bytes": 1280,
+            "total_bytes": 4352,
+            "data_plan": None,
+        },
+        "WAN-TWO": {
+            "download_bytes": 900,
+            "upload_bytes": 450,
+            "total_bytes": 1350,
+            "data_plan": None,
+        },
     }
     assert system_state.attributes[ATTR_SYSTEM_CPU_USAGE_1M] == 42.1
     assert system_state.attributes[ATTR_SYSTEM_MEMORY_USAGE_PERCENT] == 76.4
@@ -701,8 +711,18 @@ async def test_sensor_setup_handles_missing_wan_speed_test_history(
         "eth1": "23.245.207.180",
     }
     assert system_state.attributes[ATTR_SYSTEM_CURRENT_WAN_USAGE] == {
-        "WAN-ONE": {"download_bytes": 3072, "upload_bytes": 1280},
-        "WAN-TWO": {"download_bytes": 900, "upload_bytes": 450},
+        "WAN-ONE": {
+            "download_bytes": 3072,
+            "upload_bytes": 1280,
+            "total_bytes": 4352,
+            "data_plan": None,
+        },
+        "WAN-TWO": {
+            "download_bytes": 900,
+            "upload_bytes": 450,
+            "total_bytes": 1350,
+            "data_plan": None,
+        },
     }
     assert system_state.attributes[ATTR_SYSTEM_CPU_USAGE_1M] == 22.5
     assert system_state.attributes[ATTR_SYSTEM_MEMORY_USAGE_PERCENT] == 25.0

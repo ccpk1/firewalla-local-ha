@@ -634,6 +634,16 @@ class FirewallaWanDataUsageReport:
 
 
 @dataclass(slots=True, frozen=True)
+class FirewallaWanDataPlan:
+    """Normalized data-plan cap for one WAN, joined onto usage by UUID."""
+
+    wan_uuid: str
+    wan_name: str | None
+    total_bytes: int | None = None
+    reset_day: int | None = None
+
+
+@dataclass(slots=True, frozen=True)
 class FirewallaWanUsageSummary:
     """Compact WAN usage summary used by current appliance attributes."""
 
@@ -641,6 +651,22 @@ class FirewallaWanUsageSummary:
     wan_name: str | None
     download_bytes: int | None = None
     upload_bytes: int | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class FirewallaSystemSettings:
+    """Normalized box-wide settings published on System Status.
+
+    Every field is ``None`` when its branch is absent, so a missing branch
+    reads as unknown rather than as a disabled setting.
+    """
+
+    doh_servers: tuple[str, ...] | None = None
+    doh_kill_switch: bool | None = None
+    safe_search: dict[str, bool] | None = None
+    remote_support: bool | None = None
+    release_type: str | None = None
+    auto_upgrade: bool | None = None
 
 
 @dataclass(slots=True, frozen=True)

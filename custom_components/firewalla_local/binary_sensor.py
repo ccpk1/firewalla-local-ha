@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import Any
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
@@ -124,6 +125,7 @@ from .const import (
     ATTR_SWITCH_UPSTREAM_PORT,
     ATTR_SWITCH_UPSTREAM_TYPE,
     ATTR_SWITCH_UPTIME_SECONDS,
+    ATTR_SYSTEM_AUTO_UPGRADE,
     ATTR_SYSTEM_BLUETOOTH_MAC,
     ATTR_SYSTEM_BOOT_COMPLETE,
     ATTR_SYSTEM_BOOTED_AT,
@@ -135,6 +137,8 @@ from .const import (
     ATTR_SYSTEM_CURRENT_WAN_USAGE,
     ATTR_SYSTEM_DDNS,
     ATTR_SYSTEM_DISK_USAGE_PERCENT_BY_MOUNT,
+    ATTR_SYSTEM_DOH_KILL_SWITCH,
+    ATTR_SYSTEM_DOH_SERVERS,
     ATTR_SYSTEM_FAN_SPEED_RPM,
     ATTR_SYSTEM_FIRMWARE_RELEASE_TYPE,
     ATTR_SYSTEM_FLOW_CONTROL,
@@ -145,8 +149,11 @@ from .const import (
     ATTR_SYSTEM_MEMORY_FREE_MB,
     ATTR_SYSTEM_MEMORY_USAGE_PERCENT,
     ATTR_SYSTEM_PORTS,
+    ATTR_SYSTEM_RELEASE_TYPE,
+    ATTR_SYSTEM_REMOTE_SUPPORT,
     ATTR_SYSTEM_RUNTIME_DATA_UPDATED_AT,
     ATTR_SYSTEM_RUNTIME_DATA_UPDATED_AT_TIMESTAMP,
+    ATTR_SYSTEM_SAFE_SEARCH,
     ATTR_SYSTEM_SOFTWARE_VERSION,
     ATTR_SYSTEM_STORM_CONTROL,
     ATTR_SYSTEM_STP_ENABLED,
@@ -229,6 +236,7 @@ from .coordinator import (
 from .entity import FirewallaEntity
 from .helpers.attribute_budget import (
     DISPLAY_TEXT_BOUND_BYTES,
+    FitCheck,
     apply_budget,
     bound_text,
     cap_vlan_lists,
@@ -269,6 +277,65 @@ PARALLEL_UPDATES = 0
 _SYSTEM_STATUS_OBJECT_ID = "system_status"
 _WAN_FAILOVER_OBJECT_ID = "wan_failover"
 _SSID_KIND_DISPLAY_NAME = "SSID"
+
+
+def _total_wan_bytes(
+    download_bytes: int | None, upload_bytes: int | None
+) -> int | None:
+    """Return combined WAN usage, or ``None`` when both directions are absent."""
+    if download_bytes is None and upload_bytes is None:
+        return None
+    return (download_bytes or 0) + (upload_bytes or 0)
+
+
+def _used_wan_percent(
+    download_bytes: object, upload_bytes: object, total_bytes: int | None
+) -> float | None:
+    """Return plan usage percent, allowing overage above 100%.
+
+    ``None`` when the plan total is not positive or both usage directions
+    are absent; a missing direction counts as zero otherwise.
+    """
+    if total_bytes is None or total_bytes <= 0:
+        return None
+    if not isinstance(download_bytes, int) and download_bytes is not None:
+        return None
+    if not isinstance(upload_bytes, int) and upload_bytes is not None:
+        return None
+    if download_bytes is None and upload_bytes is None:
+        return None
+    used = (download_bytes or 0) + (upload_bytes or 0)
+    return round(used / total_bytes * 100, 1)
+
+
+def _drop_wan_plan_additions(
+    attributes: dict[str, Any], _fits: FitCheck
+) -> dict[str, Any]:
+    """Strip WAN plan additions while keeping pre-existing usage rows.
+
+    ``total_bytes`` and ``data_plan`` shed as a group across every WAN record;
+    the original ``{download_bytes, upload_bytes}`` rows survive untouched.
+    """
+    usage = attributes.get(ATTR_SYSTEM_CURRENT_WAN_USAGE)
+    if not isinstance(usage, dict):
+        return attributes
+    changed = False
+    stripped: dict[str, Any] = {}
+    for wan_name, record in usage.items():
+        if isinstance(record, dict) and (
+            "total_bytes" in record or "data_plan" in record
+        ):
+            stripped[wan_name] = {
+                key: value
+                for key, value in record.items()
+                if key in ("download_bytes", "upload_bytes")
+            }
+            changed = True
+        else:
+            stripped[wan_name] = record
+    if not changed:
+        return attributes
+    return {**attributes, ATTR_SYSTEM_CURRENT_WAN_USAGE: stripped}
 
 
 class _TruncationTracker:
@@ -508,16 +575,20 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
                 system_status.timezone_name if system_status is not None else None
             ),
             **self._build_controller_attributes(tracker),
+            **self._build_system_settings_attributes(tracker),
         }
         # Shed in D9 order: Task 2/3 Gold extensions as a group first, then
-        # the new Task 2/3 additions as one atomic group (timestamp pairs
-        # never split). Original Gold rows are never shed: a pre-existing
-        # payload that alone exceeds the budget keeps its contract and only
-        # loses additions, with the marker set.
+        # WAN plan additions (pre-existing usage rows survive), then the new
+        # Task 2/3 and Task 6 additions as one atomic group (timestamp pairs
+        # never split). Original Gold rows and pre-existing WAN usage rows
+        # are never shed: a pre-existing payload that alone exceeds the
+        # budget keeps its contract and only loses additions, with the
+        # marker set.
         return apply_budget(
             attributes,
             (
                 drop_gold_port_extensions(ATTR_SYSTEM_PORTS),
+                _drop_wan_plan_additions,
                 suppress_keys(
                     ATTR_SYSTEM_STP_ENABLED,
                     ATTR_SYSTEM_STP_PROTOCOL,
@@ -530,6 +601,12 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
                     ATTR_SYSTEM_FAN_SPEED_RPM,
                     ATTR_SYSTEM_BOOTED_AT,
                     ATTR_SYSTEM_BOOTED_AT_TIMESTAMP,
+                    ATTR_SYSTEM_DOH_SERVERS,
+                    ATTR_SYSTEM_DOH_KILL_SWITCH,
+                    ATTR_SYSTEM_SAFE_SEARCH,
+                    ATTR_SYSTEM_REMOTE_SUPPORT,
+                    ATTR_SYSTEM_RELEASE_TYPE,
+                    ATTR_SYSTEM_AUTO_UPGRADE,
                 ),
             ),
             marker_key=ATTR_DETAILS_TRUNCATED,
@@ -621,15 +698,51 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
 
     def _build_current_wan_usage_attribute(
         self,
-    ) -> dict[str, dict[str, int | None]]:
-        """Return the current WAN usage summary keyed by WAN name."""
-        usage_by_wan_name: dict[str, dict[str, int | None]] = {}
+    ) -> dict[str, dict[str, int | float | dict[str, int | float | None] | None]]:
+        """Return the current WAN usage summary keyed by WAN name.
+
+        Usage rows allocate labels first; data-plan rows join by UUID and
+        take a plan-only row (null usage fields) without overwriting a label
+        an existing usage row already claimed.
+        """
+        usage_by_wan_name: dict[
+            str, dict[str, int | float | dict[str, int | float | None] | None]
+        ] = {}
+        usage_label_by_uuid: dict[str, str] = {}
 
         for usage_summary in self.integration_manager.get_current_wan_usage_summaries():
             wan_name = self._resolve_wan_usage_name(usage_summary, usage_by_wan_name)
             usage_by_wan_name[wan_name] = {
                 "download_bytes": usage_summary.download_bytes,
                 "upload_bytes": usage_summary.upload_bytes,
+                "total_bytes": _total_wan_bytes(
+                    usage_summary.download_bytes, usage_summary.upload_bytes
+                ),
+                "data_plan": None,
+            }
+            usage_label_by_uuid[usage_summary.wan_uuid] = wan_name
+
+        for plan in self.integration_manager.get_wan_data_plans():
+            plan_label = usage_label_by_uuid.get(plan.wan_uuid)
+            if plan_label is None:
+                plan_label = plan.wan_name or plan.wan_uuid
+                if plan_label in usage_by_wan_name:
+                    plan_label = plan.wan_uuid
+                usage_by_wan_name[plan_label] = {
+                    "download_bytes": None,
+                    "upload_bytes": None,
+                    "total_bytes": None,
+                    "data_plan": None,
+                }
+            record = usage_by_wan_name[plan_label]
+            record["data_plan"] = {
+                "total_bytes": plan.total_bytes,
+                "reset_day": plan.reset_day,
+                "used_percent": _used_wan_percent(
+                    record.get("download_bytes"),
+                    record.get("upload_bytes"),
+                    plan.total_bytes,
+                ),
             }
 
         return usage_by_wan_name
@@ -637,13 +750,51 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
     @staticmethod
     def _resolve_wan_usage_name(
         usage_summary: FirewallaWanUsageSummary,
-        usage_by_wan_name: dict[str, dict[str, int | None]],
+        usage_by_wan_name: dict[
+            str, dict[str, int | float | dict[str, int | float | None] | None]
+        ],
     ) -> str:
         """Return a stable WAN usage key without clobbering duplicates."""
         wan_name = usage_summary.wan_name or usage_summary.wan_uuid
         if wan_name not in usage_by_wan_name:
             return wan_name
         return usage_summary.wan_uuid
+
+    @staticmethod
+    def _build_safe_search_attribute(
+        tracker: _TruncationTracker, safe_search: dict[str, bool] | None
+    ) -> dict[str, bool] | None:
+        """Return per-engine safe-search flags with bounded engine names."""
+        if safe_search is None:
+            return None
+        bounded: dict[str, bool] = {}
+        for engine, enabled in safe_search.items():
+            bounded_engine = tracker.bind(engine)
+            if bounded_engine is None or bounded_engine in bounded:
+                tracker.skip()
+                continue
+            bounded[bounded_engine] = enabled
+        return bounded
+
+    def _build_system_settings_attributes(
+        self, tracker: _TruncationTracker
+    ) -> dict[str, object]:
+        """Return box-wide settings published on System Status."""
+        settings = self.integration_manager.get_system_settings()
+        return {
+            ATTR_SYSTEM_DOH_SERVERS: (
+                [tracker.bind(server) for server in settings.doh_servers]
+                if settings.doh_servers is not None
+                else None
+            ),
+            ATTR_SYSTEM_DOH_KILL_SWITCH: settings.doh_kill_switch,
+            ATTR_SYSTEM_SAFE_SEARCH: self._build_safe_search_attribute(
+                tracker, settings.safe_search
+            ),
+            ATTR_SYSTEM_REMOTE_SUPPORT: settings.remote_support,
+            ATTR_SYSTEM_RELEASE_TYPE: tracker.bind(settings.release_type),
+            ATTR_SYSTEM_AUTO_UPGRADE: settings.auto_upgrade,
+        }
 
     @staticmethod
     def _format_uptime(uptime_seconds: int | None) -> str | None:

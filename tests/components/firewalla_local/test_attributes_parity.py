@@ -21,12 +21,18 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.firewalla_local.const import (
     ATTR_AP_PORTS,
     ATTR_DETAILS_TRUNCATED,
+    ATTR_SYSTEM_AUTO_UPGRADE,
     ATTR_SYSTEM_BOOTED_AT,
     ATTR_SYSTEM_BOOTED_AT_TIMESTAMP,
+    ATTR_SYSTEM_DOH_KILL_SWITCH,
+    ATTR_SYSTEM_DOH_SERVERS,
     ATTR_SYSTEM_FAN_SPEED_RPM,
     ATTR_SYSTEM_FLOW_CONTROL,
     ATTR_SYSTEM_LLDP_ENABLED,
     ATTR_SYSTEM_PORTS,
+    ATTR_SYSTEM_RELEASE_TYPE,
+    ATTR_SYSTEM_REMOTE_SUPPORT,
+    ATTR_SYSTEM_SAFE_SEARCH,
     ATTR_SYSTEM_STORM_CONTROL,
     ATTR_SYSTEM_STP_ENABLED,
     ATTR_SYSTEM_STP_PROTOCOL,
@@ -60,8 +66,8 @@ from custom_components.firewalla_local.models import (
     FirewallaRuntimeSnapshot,
 )
 
-#: New Task 2/3 System Status additions shed as one atomic group, timestamp
-#: pairs never split.
+#: New Task 2/3 and Task 6 System Status additions shed as one atomic group,
+#: timestamp pairs never split.
 _SUPPRESSED_ADDITION_KEYS: Final = (
     ATTR_SYSTEM_STP_ENABLED,
     ATTR_SYSTEM_STP_PROTOCOL,
@@ -74,6 +80,12 @@ _SUPPRESSED_ADDITION_KEYS: Final = (
     ATTR_SYSTEM_FAN_SPEED_RPM,
     ATTR_SYSTEM_BOOTED_AT,
     ATTR_SYSTEM_BOOTED_AT_TIMESTAMP,
+    ATTR_SYSTEM_DOH_SERVERS,
+    ATTR_SYSTEM_DOH_KILL_SWITCH,
+    ATTR_SYSTEM_SAFE_SEARCH,
+    ATTR_SYSTEM_REMOTE_SUPPORT,
+    ATTR_SYSTEM_RELEASE_TYPE,
+    ATTR_SYSTEM_AUTO_UPGRADE,
 )
 
 
@@ -258,12 +270,16 @@ def _parity_payload(
     ap_live: bool = True,
     switch_live: bool = False,
     switch_topology: bool = False,
+    wan_count: int = 0,
+    with_settings: bool = False,
 ) -> dict[str, Any]:
     """Return a parity payload with an AP, a switch and one LAN.
 
     ``switch_live`` adds a switchInfo record with all live fields and one
     live port per configured port (first three up with speeds); the AP live
     surface and ``switch_topology`` uplink tree are opt-in the same way.
+    ``wan_count`` adds that many WANs with usage rows and data plans, and
+    ``with_settings`` adds the box-wide settings branches.
     """
     port_settings: dict[str, Any] = {}
     for port in range(1, switch_ports + 1):
@@ -309,6 +325,29 @@ def _parity_payload(
             "imageLastUpdateTs": 1774285600000,
             "lastConfigApplyTs": 1774285600,
         }
+    phy_wans: dict[str, Any] = {}
+    wan_profiles: dict[str, Any] = {}
+    wan_usage: dict[str, Any] = {}
+    wan_confs: dict[str, Any] = {}
+    for wan_index in range(1, wan_count + 1):
+        wan_uuid = f"wan-uuid-{wan_index}"
+        phy_wans[f"eth{wan_index}"] = {
+            "meta": {
+                "name": f"WAN-{wan_index}",
+                "type": "wan",
+                "uuid": wan_uuid,
+            }
+        }
+        wan_profiles[wan_uuid] = {"intf": f"eth{wan_index}"}
+        wan_usage[wan_uuid] = {
+            "totalDownload": 1_000_000 * wan_index,
+            "totalUpload": 500_000 * wan_index,
+        }
+        wan_confs[wan_uuid] = {
+            "enable": True,
+            "total": 10_000_000 * wan_index,
+            "date": (wan_index % 28) + 1,
+        }
     result: dict[str, Any] = {
         "policyRules": [],
         "networkConfig": {
@@ -339,6 +378,22 @@ def _parity_payload(
         },
         "assets": live,
     }
+    if wan_count:
+        network_config = result["networkConfig"]
+        assert isinstance(network_config, dict)
+        network_config.setdefault("interface", {})["phy"] = phy_wans
+        result["networkProfiles"] = wan_profiles
+        result["monthlyDataUsageOnWans"] = wan_usage
+        result["dataUsagePlan"] = {"wanConfs": wan_confs}
+    if with_settings:
+        result["dohConfig"] = {
+            "selectedServers": ["https://dns.example/dns-query"],
+            "killSwitch": False,
+        }
+        result["safeSearchConfig"] = {"youtube": "on"}
+        result["remoteSupport"] = False
+        result["releaseType"] = "beta"
+        result["no_auto_upgrade"] = False
     if switch_live:
         speeds = {"1": 2500, "2": 1000, "3": 100}
         result["switchInfo"] = {
@@ -521,6 +576,77 @@ async def test_system_status_serializes_deterministically(
 
     assert measure_bytes(first) == measure_bytes(second)
     assert first == second
+
+
+async def test_system_status_many_wans_with_plans_fit_unmarked(
+    hass: HomeAssistant,
+) -> None:
+    """Test many WAN usage rows with plans and settings fit both budgets."""
+    await _setup_parity_entry(hass, _parity_payload(wan_count=12, with_settings=True))
+
+    entity_id = "binary_sensor.firewalla_system_status"
+    attributes = _parity_state_attributes(hass, entity_id)
+    usage = attributes["current_wan_usage"]
+
+    assert ATTR_DETAILS_TRUNCATED not in attributes
+    assert len(usage) == 12
+    for wan_index in range(1, 13):
+        record = usage[f"WAN-{wan_index}"]
+        assert record["total_bytes"] == 1_500_000 * wan_index
+        assert record["data_plan"] is not None
+        assert record["data_plan"]["used_percent"] == 15.0
+    assert attributes["doh_servers"] == ["https://dns.example/dns-query"]
+    assert attributes["safe_search"] == {"youtube": True}
+    assert measure_bytes(attributes) <= ATTRIBUTE_BUDGET_BYTES
+    assert measure_bytes(_ha_envelope(entity_id, attributes)) < HA_STATE_BUDGET_BYTES
+
+
+def test_wan_plan_additions_shed_before_suppressing_additions() -> None:
+    """Test WAN plan additions shed before the atomic addition group."""
+    from custom_components.firewalla_local.binary_sensor import (
+        _drop_wan_plan_additions,
+    )
+
+    full_usage = {
+        "WAN-1": {
+            "download_bytes": 100,
+            "upload_bytes": 50,
+            "total_bytes": 150,
+            "data_plan": {
+                "total_bytes": 1000,
+                "reset_day": 1,
+                "used_percent": 15.0,
+            },
+        }
+    }
+    stripped_usage = {"WAN-1": {"download_bytes": 100, "upload_bytes": 50}}
+    servers = ["https://dns.example/dns-query"]
+    # An exact fit once the stripped form carries the marker, so the
+    # plan-addition step alone brings the over-budget full form back under.
+    room = ATTRIBUTE_BUDGET_BYTES - measure_bytes(
+        {
+            "current_wan_usage": stripped_usage,
+            "doh_servers": servers,
+            "pad": "",
+            ATTR_DETAILS_TRUNCATED: True,
+        }
+    )
+    attributes: dict[str, Any] = {
+        "current_wan_usage": full_usage,
+        "doh_servers": servers,
+        "pad": "x" * room,
+    }
+    assert measure_bytes(attributes) > ATTRIBUTE_BUDGET_BYTES
+
+    fitted = apply_budget(
+        attributes,
+        (_drop_wan_plan_additions, suppress_keys("doh_servers")),
+    )
+
+    assert fitted["current_wan_usage"] == stripped_usage
+    assert fitted["doh_servers"] == servers
+    assert fitted[ATTR_DETAILS_TRUNCATED] is True
+    assert measure_bytes(fitted) <= ATTRIBUTE_BUDGET_BYTES
 
 
 async def test_oversized_port_map_sheds_with_marker(

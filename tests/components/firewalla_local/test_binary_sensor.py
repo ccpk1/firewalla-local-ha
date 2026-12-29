@@ -100,14 +100,21 @@ from custom_components.firewalla_local.const import (
     ATTR_SWITCH_MODEL,
     ATTR_SWITCH_NAME,
     ATTR_SWITCH_PORTS,
+    ATTR_SYSTEM_AUTO_UPGRADE,
     ATTR_SYSTEM_BLUETOOTH_MAC,
     ATTR_SYSTEM_BOOTED_AT,
     ATTR_SYSTEM_BOOTED_AT_TIMESTAMP,
+    ATTR_SYSTEM_CURRENT_WAN_USAGE,
     ATTR_SYSTEM_DISK_USAGE_PERCENT_BY_MOUNT,
+    ATTR_SYSTEM_DOH_KILL_SWITCH,
+    ATTR_SYSTEM_DOH_SERVERS,
     ATTR_SYSTEM_FAN_SPEED_RPM,
     ATTR_SYSTEM_FLOW_CONTROL,
     ATTR_SYSTEM_LLDP_ENABLED,
     ATTR_SYSTEM_PORTS,
+    ATTR_SYSTEM_RELEASE_TYPE,
+    ATTR_SYSTEM_REMOTE_SUPPORT,
+    ATTR_SYSTEM_SAFE_SEARCH,
     ATTR_SYSTEM_STORM_CONTROL,
     ATTR_SYSTEM_STP_ENABLED,
     ATTR_SYSTEM_STP_PROTOCOL,
@@ -3385,6 +3392,178 @@ async def test_system_status_exposes_controller_flags(
     assert state.attributes[ATTR_SYSTEM_WIFI_AUTO_STEER] is True
     assert state.attributes[ATTR_SYSTEM_WIFI_AUTO_OPTIMIZE] is False
     assert state.attributes[ATTR_SYSTEM_WIFI_DFS_CHANNELS] is True
+
+
+def _wan_usage_payload() -> dict[str, object]:
+    """Return an init payload with WAN usage, duplicate labels and plans."""
+    return {
+        "policyRules": [],
+        "networkConfig": {
+            "interface": {
+                "phy": {
+                    "eth0": {
+                        "meta": {
+                            "name": "WAN",
+                            "type": "wan",
+                            "uuid": "wan-dup-a",
+                        }
+                    },
+                    "eth1": {
+                        "meta": {
+                            "name": "WAN",
+                            "type": "wan",
+                            "uuid": "wan-dup-b",
+                        }
+                    },
+                }
+            }
+        },
+        "networkProfiles": {
+            "wan-dup-a": {"intf": "eth0"},
+            "wan-dup-b": {"intf": "eth1"},
+        },
+        "monthlyDataUsageOnWans": {
+            "wan-dup-a": {"totalDownload": 1_500_000_000, "totalUpload": 500_000_000},
+            "wan-dup-b": {"totalDownload": 333, "totalUpload": None},
+            "wan-zero": {"totalDownload": 0, "totalUpload": 0},
+        },
+        "dataUsagePlan": {
+            "total": 9_999_999,
+            "date": 99,
+            "wanConfs": {
+                "wan-dup-a": {"enable": True, "total": 1_000_000_000, "date": 12},
+                "wan-plan-only": {"enable": True, "total": 100_000, "date": 40},
+            },
+        },
+    }
+
+
+async def test_system_status_joins_wan_usage_with_data_plans(
+    hass: HomeAssistant,
+) -> None:
+    """Test usage labels allocate first and plans join by UUID."""
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_wan_usage_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _binary_sensor_state_for_unique_suffix(hass, "_system_status_binary_sensor")
+    assert state is not None
+    usage = state.attributes[ATTR_SYSTEM_CURRENT_WAN_USAGE]
+    # First duplicate claimant keeps the label; the second falls back to UUID.
+    assert usage["WAN"] == {
+        "download_bytes": 1_500_000_000,
+        "upload_bytes": 500_000_000,
+        "total_bytes": 2_000_000_000,
+        "data_plan": {
+            "total_bytes": 1_000_000_000,
+            "reset_day": 12,
+            "used_percent": 200.0,
+        },
+    }
+    assert usage["wan-dup-b"] == {
+        "download_bytes": 333,
+        "upload_bytes": None,
+        "total_bytes": 333,
+        "data_plan": None,
+    }
+    # Zero usage still publishes totals; the plan-only row has null usage.
+    assert usage["wan-zero"]["total_bytes"] == 0
+    assert usage["wan-zero"]["data_plan"] is None
+    assert usage["wan-plan-only"] == {
+        "download_bytes": None,
+        "upload_bytes": None,
+        "total_bytes": None,
+        "data_plan": {
+            "total_bytes": 100_000,
+            "reset_day": None,
+            "used_percent": None,
+        },
+    }
+    assert ATTR_DETAILS_TRUNCATED not in state.attributes
+
+
+async def test_system_status_exposes_settings_attributes(
+    hass: HomeAssistant,
+) -> None:
+    """Test System Status publishes box-wide settings branches."""
+    payload = _runtime_payload()
+    payload["dohConfig"] = {
+        "selectedServers": ["https://dns.example/dns-query", ""],
+        "killSwitch": True,
+    }
+    payload["safeSearchConfig"] = {"youtube": "on", "google": "off"}
+    payload["remoteSupport"] = False
+    payload["releaseType"] = "beta"
+    payload["no_auto_upgrade"] = True
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=payload),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _binary_sensor_state_for_unique_suffix(hass, "_system_status_binary_sensor")
+    assert state is not None
+    assert state.attributes[ATTR_SYSTEM_DOH_SERVERS] == [
+        "https://dns.example/dns-query"
+    ]
+    assert state.attributes[ATTR_SYSTEM_DOH_KILL_SWITCH] is True
+    assert state.attributes[ATTR_SYSTEM_SAFE_SEARCH] == {
+        "youtube": True,
+        "google": False,
+    }
+    assert state.attributes[ATTR_SYSTEM_REMOTE_SUPPORT] is False
+    assert state.attributes[ATTR_SYSTEM_RELEASE_TYPE] == "beta"
+    assert state.attributes[ATTR_SYSTEM_AUTO_UPGRADE] is False
+    assert ATTR_DETAILS_TRUNCATED not in state.attributes
+
+
+async def test_system_status_settings_absent_read_unknown(
+    hass: HomeAssistant,
+) -> None:
+    """Test missing settings branches publish unknown rather than defaults."""
+    entry = _setup_entry(hass)
+
+    with (
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.async_get_runtime_init_payload",
+            new=AsyncMock(return_value=_runtime_payload()),
+        ),
+        patch(
+            "custom_components.firewalla_local.api.client.FirewallaApiClient.build_runtime_snapshot",
+            return_value=_snapshot_with_hosts(_box_host()),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    state = _binary_sensor_state_for_unique_suffix(hass, "_system_status_binary_sensor")
+    assert state is not None
+    assert state.attributes[ATTR_SYSTEM_DOH_SERVERS] is None
+    assert state.attributes[ATTR_SYSTEM_DOH_KILL_SWITCH] is None
+    assert state.attributes[ATTR_SYSTEM_SAFE_SEARCH] is None
+    assert state.attributes[ATTR_SYSTEM_REMOTE_SUPPORT] is None
+    assert state.attributes[ATTR_SYSTEM_RELEASE_TYPE] is None
+    assert state.attributes[ATTR_SYSTEM_AUTO_UPGRADE] is None
 
 
 def _switch_payload() -> dict[str, object]:
