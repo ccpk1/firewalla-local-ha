@@ -511,8 +511,14 @@ Implementation guidance:
 	`DeviceInfo`, including the MAC connection, because Core 2026.11 and later
 	expect a `ScannerEntity` to provide it; older Core ignores the declaration
 - tracker metadata may expose bounded host facts such as IP, network name,
-	connection type, and last active time, but must not invent zone or GPS-like
-	semantics
+	connection type, and last active time, plus matched Wi-Fi or wired topology
+	(`is_wired`, AP/switch identifiers bounded to 128 UTF-8 bytes), but must not
+	invent zone or GPS-like semantics
+- automatic Wi-Fi (`wifi_client_trackers`) and wired (`wired_client_trackers`)
+	trackers are independently opt-in (default `false`), hidden by integration
+	default, use translation-owned `{host_name}` naming, never create new
+	per-client devices (`DeviceInfo()` when unattached), and persist only
+	`is_wired_auto` via `RestoreEntity` extra data
 
 ## Storage and state contract
 
@@ -905,6 +911,8 @@ Rules:
 - diagnostics must redact secrets, tokens, identifiers, and host-sensitive values
 - logs must never expose decrypted payloads, PEM material, signatures, or symmetric-key material
 - troubleshooting output should focus on failure class, endpoint behavior, and status shape rather than sensitive values
+- init diagnostics redact `switchTopology` and `switchInfo` via a strict allowlist (masking node names, addresses, `deviceName`, `wgPubKey`, LLDP identity/description, hashes, and error text) and omit sensitive source branches (`weakPasswordScanResult`, `scan.upnp`, `dataUsagePlan`, `recentBlockStatsAggr`, `dailyInboundBlockStats`)
+- status anchors enforce a 12,288-byte compact-JSON integration attribute budget (keeping full HA state below 16,384 bytes for the recorder), shedding trailing details deterministically with `details_truncated: true`
 
 ## Structural evolution rules
 

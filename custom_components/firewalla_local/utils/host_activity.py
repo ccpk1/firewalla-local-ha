@@ -68,6 +68,39 @@ def reference_last_active(hosts: Sequence[FirewallaHostRuntime]) -> float | None
     )
 
 
+def select_new_hosts(
+    hosts: Sequence[FirewallaHostRuntime],
+    *,
+    reference_at: float | None,
+    window_seconds: int,
+) -> tuple[int, list[str]] | None:
+    """Return the count and newest-first labels of recently discovered hosts.
+
+    A host counts when the reference minus its ``first_found`` is at most the
+    window. There is no lower bound: a future-skewed observation still counts
+    and sorts first. Counts are independent of the list cap: the returned
+    count covers every match while the labels stop at twenty. ``None`` when
+    no reference was ever observed, which is unknown rather than empty.
+    """
+    if reference_at is None:
+        return None
+
+    matches = [
+        host
+        for host in hosts
+        if host.first_found is not None
+        and reference_at - host.first_found <= window_seconds
+    ]
+    matches.sort(
+        key=lambda host: (
+            -host.first_found if host.first_found is not None else 0.0,
+            (host.host_name or host.mac).casefold(),
+            host.mac,
+        )
+    )
+    return len(matches), [(host.host_name or host.mac) for host in matches[:20]]
+
+
 def is_host_online(
     host: FirewallaHostRuntime,
     *,

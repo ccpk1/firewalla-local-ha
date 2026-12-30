@@ -69,8 +69,10 @@ from ..utils.mac import normalize_mac_address
 from ..utils.network import build_network_inventory
 from ..utils.values import (
     normalized_bool,
+    normalized_epoch_seconds,
     normalized_float,
     normalized_int,
+    normalized_integral_int,
     normalized_packet_loss_percent,
 )
 from .crypto import aes256_cbc_decrypt_from_base64, aes256_cbc_encrypt_to_base64
@@ -110,7 +112,7 @@ _FWAPC_OP_STATION_CONTROLS: Final = ("stationControls", "/config/stations")
 _FWAPC_OP_SWITCH_TOPOLOGY: Final = ("switchTopology", "/status/wired_station")
 _FWAPC_OP_SWITCH_INFO: Final = ("switchInfo", "/status/switch")
 _FWAPC_OP_COUNTRY: Final = ("fwapcCountry", "/config/country")
-_RUNTIME_FWAPC_OPS: Final = (_FWAPC_OP_SWITCH_TOPOLOGY,)
+_RUNTIME_FWAPC_OPS: Final = (_FWAPC_OP_SWITCH_TOPOLOGY, _FWAPC_OP_SWITCH_INFO)
 _PAIRING_FWAPC_OPS: Final = (
     _FWAPC_OP_STATION_CONTROLS,
     _FWAPC_OP_SWITCH_TOPOLOGY,
@@ -231,6 +233,7 @@ _RAW_SYSTEM_TIMEZONE_KEY: Final = "timezone"
 _RAW_SYSTEM_PUBLIC_IP_KEY: Final = "publicIp"
 _RAW_SYSTEM_PUBLIC_IPS_KEY: Final = "publicIps"
 _RAW_SYSTEM_OS_UPTIME_KEY: Final = "osUptime"
+_RAW_SYSTEM_FAN_SPEED_KEY: Final = "fanSpeed"
 _RAW_SYSTEM_SYS_METRICS_KEY: Final = "sysMetrics"
 _RAW_SYSTEM_SYS_METRICS_CPU_USAGE_1_KEY: Final = "cpuUsage1"
 _RAW_SYSTEM_SYS_METRICS_MEMORY_USAGE_KEY: Final = "memUsage"
@@ -259,6 +262,7 @@ _RAW_HOST_USER_LOCAL_DOMAIN_KEY: Final = "userLocalDomain"
 _RAW_HOST_IP_KEY: Final = "ip"
 _RAW_HOST_LAST_ACTIVE_KEY: Final = "lastActive"
 _RAW_HOST_LAST_ACTIVE_TIMESTAMP_KEY: Final = "lastActiveTimestamp"
+_RAW_HOST_FIRST_FOUND_KEY: Final = "firstFound"
 _RAW_HOST_FLOWSUMMARY_KEY: Final = "flowsummary"
 _RAW_HOST_STALE_KEY: Final = "stale"
 _RAW_HOST_POLICY_KEY: Final = "policy"
@@ -1649,6 +1653,9 @@ class FirewallaApiClient:
                 sys_metrics.get(_RAW_SYSTEM_SYS_METRICS_TOTAL_MEMORY_KEY)
             ),
             uptime_seconds=self._coerce_int(data.get(_RAW_SYSTEM_OS_UPTIME_KEY)),
+            fan_speed_rpm=self._coerce_non_negative_int(
+                data.get(_RAW_SYSTEM_FAN_SPEED_KEY)
+            ),
             disk_usages=disk_usages,
         )
 
@@ -2480,6 +2487,9 @@ class FirewallaApiClient:
                     last_active=self._coerce_float(
                         raw_host.get(_RAW_HOST_LAST_ACTIVE_KEY)
                     ),
+                    first_found=normalized_epoch_seconds(
+                        raw_host.get(_RAW_HOST_FIRST_FOUND_KEY)
+                    ),
                     download_bytes=download_bytes,
                     upload_bytes=upload_bytes,
                     stale=self._coerce_boolish(raw_host.get(_RAW_HOST_STALE_KEY)),
@@ -2902,6 +2912,15 @@ class FirewallaApiClient:
         absent one.
         """
         return normalized_int(value)
+
+    def _coerce_non_negative_int(self, value: object) -> int | None:
+        """Coerce a non-negative integer, treating negative sentinels as absent.
+
+        Uses the shared integral policy so a fractional float is absent
+        rather than silently floored.
+        """
+        parsed = normalized_integral_int(value)
+        return parsed if parsed is not None and parsed >= 0 else None
 
     def _coerce_boolish(self, value: object) -> bool | None:
         """Coerce a Firewalla bool-like value to bool.

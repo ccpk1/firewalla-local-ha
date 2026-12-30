@@ -13,8 +13,10 @@ from custom_components.firewalla_local.utils.values import (
     epoch_instant,
     iso_instant,
     normalized_bool,
+    normalized_epoch_seconds,
     normalized_float,
     normalized_int,
+    normalized_integral_int,
     normalized_number,
     normalized_string,
 )
@@ -239,3 +241,68 @@ def test_a_non_finite_float_is_not_an_integer() -> None:
     """`nan` and `inf` are floats that `int()` raises on, so they are absent."""
     assert normalized_int(float("nan")) is None
     assert normalized_int(float("inf")) is None
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(3, 3, id="int"),
+        pytest.param(3.0, 3, id="integral_float"),
+        pytest.param("42", 42, id="integral_string"),
+        pytest.param(" 7 ", 7, id="padded_string"),
+        pytest.param(0, 0, id="zero_is_data"),
+        pytest.param(-1, -1, id="negative_kept_for_caller_policy"),
+        pytest.param(True, None, id="bool_rejected"),
+        pytest.param(False, None, id="bool_false_rejected"),
+        pytest.param(2.5, None, id="fractional_float_rejected"),
+        pytest.param(2500.7, None, id="fractional_rpm_rejected"),
+        pytest.param(float("nan"), None, id="nan_rejected"),
+        pytest.param(float("inf"), None, id="inf_rejected"),
+        pytest.param("2.5", None, id="fractional_string_rejected"),
+        pytest.param("bad", None, id="garbage_rejected"),
+        pytest.param(None, None, id="none_rejected"),
+    ],
+)
+def test_normalized_integral_int_rejects_truncation(
+    value: object, expected: int | None
+) -> None:
+    """Test counts, ports and VLAN ids never silently floor fractions.
+
+    A fractional float the truncating coercer would floor is absent instead
+    of wrong; integral floats and strings still parse, and sign policy stays
+    with the caller.
+    """
+    assert normalized_integral_int(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(1774285600, 1774285600.0, id="epoch_seconds_int"),
+        pytest.param(1774285600.5, 1774285600.5, id="epoch_seconds_float"),
+        pytest.param("1774285600", 1774285600.0, id="epoch_seconds_string"),
+        pytest.param(1774285600000, 1774285600.0, id="epoch_milliseconds_scaled"),
+        pytest.param(
+            "1774285600000", 1774285600.0, id="epoch_milliseconds_string_scaled"
+        ),
+        pytest.param(True, None, id="bool_rejected"),
+        pytest.param(False, None, id="bool_false_rejected"),
+        pytest.param(0, None, id="zero_rejected"),
+        pytest.param(-5, None, id="negative_rejected"),
+        pytest.param("0", None, id="zero_string_rejected"),
+        pytest.param(float("nan"), None, id="nan_rejected"),
+        pytest.param(float("inf"), None, id="inf_rejected"),
+        pytest.param("bad", None, id="garbage_rejected"),
+        pytest.param(None, None, id="none_rejected"),
+    ],
+)
+def test_normalized_epoch_seconds_handles_seconds_and_milliseconds(
+    value: object, expected: float | None
+) -> None:
+    """Test epoch parsing in seconds or milliseconds above 10^12.
+
+    Millisecond timestamps (13 digits, above ``10^12``) scale down to seconds;
+    booleans, non-positive sentinels and non-finite values are absent rather
+    than wrong.
+    """
+    assert normalized_epoch_seconds(value) == expected

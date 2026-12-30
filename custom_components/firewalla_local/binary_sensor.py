@@ -2,26 +2,37 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
     ATTR_ALARM_ACTIVE_COUNT,
     ATTR_ALARM_ARCHIVED_COUNT,
+    ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY,
+    ATTR_ALARM_BLOCKED_INBOUND_TODAY,
     ATTR_ALARM_CATEGORY_COUNTS,
     ATTR_ALARM_CATEGORY_COUNTS_COMPLETE,
     ATTR_ALARM_FIRED_AT,
     ATTR_ALARM_FIRED_AT_TIMESTAMP,
     ATTR_ALARM_HOST_NAME,
     ATTR_ALARM_ID,
+    ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT,
+    ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT_TIMESTAMP,
     ATTR_ALARM_MESSAGE,
     ATTR_ALARM_PENDING_COUNT,
     ATTR_ALARM_TYPE,
+    ATTR_ALARM_UPNP_MAPPINGS,
+    ATTR_ALARM_WEAK_PASSWORDS,
+    ATTR_AP_ACTIVE_CONNECTIONS,
     ATTR_AP_BACKHAUL_STATE,
     ATTR_AP_BOOTED_AT,
     ATTR_AP_BOOTED_AT_TIMESTAMP,
@@ -40,15 +51,24 @@ from .const import (
     ATTR_AP_DISABLE_ACL,
     ATTR_AP_FIRMWARE_VERSION,
     ATTR_AP_FREE_MEMORY_PERCENT,
+    ATTR_AP_FREE_STORAGE_PERCENT,
     ATTR_AP_HEALTHY,
     ATTR_AP_HEALTHY_SINCE_AT,
     ATTR_AP_HEALTHY_SINCE_AT_TIMESTAMP,
+    ATTR_AP_LAST_CONFIG_APPLIED_AT,
+    ATTR_AP_LAST_CONFIG_APPLIED_AT_TIMESTAMP,
+    ATTR_AP_LAST_FIRMWARE_UPDATE_AT,
+    ATTR_AP_LAST_FIRMWARE_UPDATE_AT_TIMESTAMP,
     ATTR_AP_LATENCY_MS,
     ATTR_AP_LED,
+    ATTR_AP_LOAD_1M,
+    ATTR_AP_LOAD_5M,
+    ATTR_AP_LOAD_15M,
     ATTR_AP_MESH_MODE,
     ATTR_AP_MODEL,
     ATTR_AP_NAME,
     ATTR_AP_PAUSE_WIFI,
+    ATTR_AP_PORTS,
     ATTR_AP_RADIO_TEMPERATURE_2G,
     ATTR_AP_RADIO_TEMPERATURE_5G,
     ATTR_AP_RADIO_TEMPERATURE_6G,
@@ -57,10 +77,12 @@ from .const import (
     ATTR_AP_TX_POWER_2G,
     ATTR_AP_TX_POWER_5G,
     ATTR_AP_TX_POWER_6G,
+    ATTR_AP_UPLINK_MAC,
     ATTR_AP_UPLINK_SPEED_MBPS,
     ATTR_AP_UPSTREAM_RSSI,
     ATTR_AP_UPSTREAM_RX_RATE,
     ATTR_AP_UPSTREAM_TX_RATE,
+    ATTR_DETAILS_TRUNCATED,
     ATTR_NETWORK_BLOCK_ICMP,
     ATTR_NETWORK_DHCP,
     ATTR_NETWORK_DNS_SERVERS,
@@ -92,8 +114,28 @@ from .const import (
     ATTR_SSID_TRANSMITTED_BYTES_6G,
     ATTR_SSID_VLAN_ID,
     ATTR_SSID_WPA3,
+    ATTR_SWITCH_AGENT_VERSION,
+    ATTR_SWITCH_CPU_USAGE_PERCENT,
+    ATTR_SWITCH_FIRMWARE_VERSION,
+    ATTR_SWITCH_FREE_MEMORY_PERCENT,
+    ATTR_SWITCH_HEALTH,
+    ATTR_SWITCH_IP_ADDRESS,
+    ATTR_SWITCH_LIVE_FIRMWARE_VERSION,
+    ATTR_SWITCH_MODEL,
+    ATTR_SWITCH_NAME,
+    ATTR_SWITCH_POE_BUDGET_UTIL,
+    ATTR_SWITCH_PORTS,
+    ATTR_SWITCH_UPLINK_PORT,
+    ATTR_SWITCH_UPSTREAM_MAC,
+    ATTR_SWITCH_UPSTREAM_NAME,
+    ATTR_SWITCH_UPSTREAM_PORT,
+    ATTR_SWITCH_UPSTREAM_TYPE,
+    ATTR_SWITCH_UPTIME_SECONDS,
+    ATTR_SYSTEM_AUTO_UPGRADE,
     ATTR_SYSTEM_BLUETOOTH_MAC,
     ATTR_SYSTEM_BOOT_COMPLETE,
+    ATTR_SYSTEM_BOOTED_AT,
+    ATTR_SYSTEM_BOOTED_AT_TIMESTAMP,
     ATTR_SYSTEM_BOX_IMAGE_CODENAME,
     ATTR_SYSTEM_BOX_IMAGE_VERSION,
     ATTR_SYSTEM_CLOUD_CONNECTED,
@@ -101,16 +143,29 @@ from .const import (
     ATTR_SYSTEM_CURRENT_WAN_USAGE,
     ATTR_SYSTEM_DDNS,
     ATTR_SYSTEM_DISK_USAGE_PERCENT_BY_MOUNT,
+    ATTR_SYSTEM_DOH_KILL_SWITCH,
+    ATTR_SYSTEM_DOH_SERVERS,
+    ATTR_SYSTEM_FAN_SPEED_RPM,
     ATTR_SYSTEM_FIRMWARE_RELEASE_TYPE,
+    ATTR_SYSTEM_FLOW_CONTROL,
     ATTR_SYSTEM_HOSTS_OFFLINE,
     ATTR_SYSTEM_HOSTS_ONLINE,
     ATTR_SYSTEM_HOSTS_TOTAL,
+    ATTR_SYSTEM_LLDP_ENABLED,
     ATTR_SYSTEM_MEMORY_FREE_MB,
     ATTR_SYSTEM_MEMORY_USAGE_PERCENT,
+    ATTR_SYSTEM_NEW_HOSTS_7D,
+    ATTR_SYSTEM_NEW_HOSTS_24H,
     ATTR_SYSTEM_PORTS,
+    ATTR_SYSTEM_RELEASE_TYPE,
+    ATTR_SYSTEM_REMOTE_SUPPORT,
     ATTR_SYSTEM_RUNTIME_DATA_UPDATED_AT,
     ATTR_SYSTEM_RUNTIME_DATA_UPDATED_AT_TIMESTAMP,
+    ATTR_SYSTEM_SAFE_SEARCH,
     ATTR_SYSTEM_SOFTWARE_VERSION,
+    ATTR_SYSTEM_STORM_CONTROL,
+    ATTR_SYSTEM_STP_ENABLED,
+    ATTR_SYSTEM_STP_PROTOCOL,
     ATTR_SYSTEM_TIMEZONE,
     ATTR_SYSTEM_UPTIME,
     ATTR_SYSTEM_UPTIME_SECONDS,
@@ -120,6 +175,9 @@ from .const import (
     ATTR_SYSTEM_WAN_IP,
     ATTR_SYSTEM_WAN_IPS,
     ATTR_SYSTEM_WAN_ROUTING,
+    ATTR_SYSTEM_WIFI_AUTO_OPTIMIZE,
+    ATTR_SYSTEM_WIFI_AUTO_STEER,
+    ATTR_SYSTEM_WIFI_DFS_CHANNELS,
     ATTR_WAN_FAILOVER_ACTIVE_WAN,
     ATTR_WAN_FAILOVER_MODE,
     ATTR_WAN_FAILOVER_PRIMARY,
@@ -152,11 +210,15 @@ from .const import (
     ATTR_WATCHED_DEVICE_WIFI_TX_RATE,
     ENTITY_SUFFIX_BINARY_SENSOR,
     MANUFACTURER,
+    NEW_HOSTS_7D_WINDOW_SECONDS,
+    NEW_HOSTS_24H_WINDOW_SECONDS,
     TRANS_KEY_ENTITY_BINARY_SENSOR_ALARM_ACTIVE,
     TRANS_KEY_ENTITY_BINARY_SENSOR_AP_HEALTH,
     TRANS_KEY_ENTITY_BINARY_SENSOR_AP_STATUS,
     TRANS_KEY_ENTITY_BINARY_SENSOR_NETWORK,
     TRANS_KEY_ENTITY_BINARY_SENSOR_SSID,
+    TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_HEALTH,
+    TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_STATUS,
     TRANS_KEY_ENTITY_BINARY_SENSOR_SYSTEM_STATUS,
     TRANS_KEY_ENTITY_BINARY_SENSOR_WAN_FAILOVER,
     TRANS_KEY_ENTITY_BINARY_SENSOR_WATCHED_DEVICE,
@@ -165,6 +227,8 @@ from .const import (
     TRANS_KEY_PURPOSE_AP_STATUS,
     TRANS_KEY_PURPOSE_NETWORK,
     TRANS_KEY_PURPOSE_SSID,
+    TRANS_KEY_PURPOSE_SWITCH_HEALTH,
+    TRANS_KEY_PURPOSE_SWITCH_STATUS,
     TRANS_KEY_PURPOSE_SYSTEM_BOOT_STATUS,
     TRANS_KEY_PURPOSE_WAN_FAILOVER,
     TRANS_KEY_PURPOSE_WATCHED_DEVICE_CONNECTIVITY,
@@ -180,6 +244,18 @@ from .coordinator import (
     get_enabled_ssid_entities,
 )
 from .entity import FirewallaEntity
+from .helpers.attribute_budget import (
+    DISPLAY_TEXT_BOUND_BYTES,
+    BudgetStep,
+    FitCheck,
+    apply_budget,
+    bound_text,
+    cap_list,
+    cap_vlan_lists,
+    drop_gold_port_extensions,
+    drop_trailing_records,
+    suppress_keys,
+)
 from .helpers.usage_report import serialize_usage_summary
 from .helpers.wan_publish import serialize_wan_health, serialize_wan_routing
 from .managers.wireless_manager import (
@@ -187,6 +263,10 @@ from .managers.wireless_manager import (
     FirewallaAccessPointLive,
     FirewallaSsidProfile,
     FirewallaStaConnection,
+    FirewallaSwitchLive,
+    FirewallaSwitchPortLive,
+    FirewallaSwitchPortSetting,
+    FirewallaSwitchUplink,
     FirewallaWirelessConnection,
 )
 from .models import (
@@ -202,13 +282,166 @@ from .utils.network import (
     wan_health_by_interface,
     wan_role,
 )
-from .utils.values import iso_instant, normalized_int
+from .utils.values import iso_instant
 
 PARALLEL_UPDATES = 0
 
 _SYSTEM_STATUS_OBJECT_ID = "system_status"
 _WAN_FAILOVER_OBJECT_ID = "wan_failover"
 _SSID_KIND_DISPLAY_NAME = "SSID"
+
+
+def _total_wan_bytes(
+    download_bytes: int | None, upload_bytes: int | None
+) -> int | None:
+    """Return combined WAN usage, or ``None`` when both directions are absent."""
+    if download_bytes is None and upload_bytes is None:
+        return None
+    return (download_bytes or 0) + (upload_bytes or 0)
+
+
+def _used_wan_percent(
+    download_bytes: object, upload_bytes: object, total_bytes: int | None
+) -> float | None:
+    """Return plan usage percent, allowing overage above 100%.
+
+    ``None`` when the plan total is not positive or both usage directions
+    are absent; a missing direction counts as zero otherwise.
+    """
+    if total_bytes is None or total_bytes <= 0:
+        return None
+    if not isinstance(download_bytes, int) and download_bytes is not None:
+        return None
+    if not isinstance(upload_bytes, int) and upload_bytes is not None:
+        return None
+    if download_bytes is None and upload_bytes is None:
+        return None
+    used = (download_bytes or 0) + (upload_bytes or 0)
+    return round(used / total_bytes * 100, 1)
+
+
+def _drop_wan_plan_additions(
+    plan_only_keys: frozenset[str] = frozenset(),
+) -> BudgetStep:
+    """Return a step shedding WAN plan additions without phantom rows.
+
+    ``total_bytes`` and ``data_plan`` shed as a group across usage rows while
+    the original ``{download_bytes, upload_bytes}`` rows survive untouched;
+    plan-only rows (which have no pre-existing contract) are removed instead
+    of being stripped down to null-usage phantoms.
+    """
+
+    def _step(attributes: dict[str, Any], _fits: FitCheck) -> dict[str, Any]:
+        usage = attributes.get(ATTR_SYSTEM_CURRENT_WAN_USAGE)
+        if not isinstance(usage, dict):
+            return attributes
+        changed = False
+        stripped: dict[str, Any] = {}
+        for wan_name, record in usage.items():
+            if wan_name in plan_only_keys:
+                changed = True
+                continue
+            if isinstance(record, dict) and (
+                "total_bytes" in record or "data_plan" in record
+            ):
+                stripped[wan_name] = {
+                    key: value
+                    for key, value in record.items()
+                    if key in ("download_bytes", "upload_bytes")
+                }
+                changed = True
+            else:
+                stripped[wan_name] = record
+        if not changed:
+            return attributes
+        return {**attributes, ATTR_SYSTEM_CURRENT_WAN_USAGE: stripped}
+
+    return _step
+
+
+def _shrink_detail_list(outer_key: str, inner_key: str | None = None) -> BudgetStep:
+    """Return a step keeping the largest fitting prefix of one detail list.
+
+    The detail lives at ``attributes[outer_key]`` (a top-level list such as
+    the DoH servers) or at ``attributes[outer_key][inner_key]`` (either a
+    list such as mappings, host labels and regions, or a keyed map such as
+    categories). The surviving entries keep their published order; only a
+    trailing prefix is ever shed, converging with a binary search instead of
+    re-serializing per dropped entry.
+    """
+
+    def _prefix(count: int, values: Any) -> Any:
+        """Return the first ``count`` detail entries in published order."""
+        if isinstance(values, dict):
+            return {key: values[key] for key in list(values)[:count]}
+        return values[:count]
+
+    def _step(attributes: dict[str, Any], fits: FitCheck) -> dict[str, Any]:
+        if inner_key is None:
+            values: Any = attributes.get(outer_key)
+            if not isinstance(values, list) or not values:
+                return attributes
+
+            def _replace_top(trimmed: list[Any]) -> dict[str, Any]:
+                return {**attributes, outer_key: trimmed}
+
+            replace = _replace_top
+        else:
+            section = attributes.get(outer_key)
+            if not isinstance(section, dict):
+                return attributes
+            values = section.get(inner_key)
+            if not isinstance(values, (dict, list)) or not values:
+                return attributes
+
+            def _replace_section(trimmed: Any) -> dict[str, Any]:
+                return {
+                    **attributes,
+                    outer_key: {**section, inner_key: trimmed},
+                }
+
+            replace = _replace_section
+        if fits(attributes):
+            return attributes
+        total = len(values)
+        lo, hi = 0, total
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if fits(replace(_prefix(mid, values))):
+                lo = mid
+            else:
+                hi = mid - 1
+        if lo == total:
+            return attributes
+        return replace(_prefix(lo, values))
+
+    return _step
+
+
+class _TruncationTracker:
+    """Track out-of-band truncation from display-text bounds and skips.
+
+    Bounded display text and skipped overlong identifiers never reach the
+    budget steps, so the tracker carries the ``details_truncated`` signal to
+    ``apply_budget`` via ``force_truncated``.
+    """
+
+    def __init__(self) -> None:
+        """Initialize an unmarked tracker."""
+        self.truncated = False
+
+    def bind(self, value: str | None) -> str | None:
+        """Bound new display text, marking when it was cut."""
+        if not isinstance(value, str):
+            return value
+        bounded, was_truncated = bound_text(value)
+        if was_truncated:
+            self.truncated = True
+        return bounded
+
+    def skip(self) -> None:
+        """Mark one skipped overlong record."""
+        self.truncated = True
 
 
 async def async_setup_entry(
@@ -233,13 +466,52 @@ async def async_setup_entry(
         ]
 
     ap_entities: list[BinarySensorEntity] = []
+    added_status_anchors: set[str] = set()
+    added_switch_health: set[str] = set()
     wireless_manager = entry.runtime_data.wireless_manager
     for ap in wireless_manager.get_access_points():
+        # Every asset registers exactly one ap_<asset>_system_status anchor:
+        # the AP status entity morphs to the switch presentation when its
+        # asset resolves to a switch, so a duplicate anchor is never added.
+        added_status_anchors.add(ap.asset_id)
+        if wireless_manager.is_switch(ap.asset_id):
+            ap_entities.append(FirewallaSwitchStatusBinarySensor(entry, ap.asset_id))
+            if wireless_manager.get_switch_live(ap.asset_id) is not None:
+                ap_entities.append(
+                    FirewallaSwitchHealthBinarySensor(entry, ap.asset_id)
+                )
+                added_switch_health.add(ap.asset_id)
+            continue
         ap_entities.append(FirewallaAccessPointStatusBinarySensor(entry, ap.asset_id))
         if wireless_manager.is_access_point(ap.asset_id):
             ap_entities.append(
                 FirewallaAccessPointHealthBinarySensor(entry, ap.asset_id)
             )
+
+    def _collect_new_switch_entities() -> list[BinarySensorEntity]:
+        """Collect late switch anchors and health entities, once per asset.
+
+        Switch Health is never created before the first live match for its
+        switch; the anchor is added as soon as its switch is configured.
+        Anchors registered for another presentation are never duplicated.
+        """
+        new_entities: list[BinarySensorEntity] = []
+        for ap in wireless_manager.get_access_points():
+            if not wireless_manager.is_switch(ap.asset_id):
+                continue
+            if ap.asset_id not in added_status_anchors:
+                added_status_anchors.add(ap.asset_id)
+                new_entities.append(
+                    FirewallaSwitchStatusBinarySensor(entry, ap.asset_id)
+                )
+            if wireless_manager.get_switch_live(ap.asset_id) is None:
+                continue
+            if ap.asset_id not in added_switch_health:
+                added_switch_health.add(ap.asset_id)
+                new_entities.append(
+                    FirewallaSwitchHealthBinarySensor(entry, ap.asset_id)
+                )
+        return new_entities
 
     async_add_entities(
         [
@@ -256,6 +528,18 @@ async def async_setup_entry(
                 )
             ],
         ]
+    )
+
+    @callback
+    def _async_add_late_switch_entities() -> None:
+        """Add switch anchors and health entities discovered after setup."""
+        if new_entities := _collect_new_switch_entities():
+            async_add_entities(new_entities)
+
+    entry.async_on_unload(
+        entry.runtime_data.coordinator.async_add_listener(
+            _async_add_late_switch_entities
+        )
     )
 
 
@@ -282,7 +566,10 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
     def extra_state_attributes(self) -> dict[str, object]:
         """Return stable system-status metadata attributes."""
         system_status = self.system_status
-        return {
+        booted_at = system_status.booted_at if system_status is not None else None
+        tracker = _TruncationTracker()
+        plan_only_keys: set[str] = set()
+        attributes: dict[str, object] = {
             **self.build_state_attributes(TRANS_KEY_PURPOSE_SYSTEM_BOOT_STATUS),
             **self.build_activity_basis_attributes(),
             ATTR_SYSTEM_UPTIME: (
@@ -292,6 +579,13 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
             ),
             ATTR_SYSTEM_UPTIME_SECONDS: (
                 system_status.uptime_seconds if system_status is not None else None
+            ),
+            ATTR_SYSTEM_BOOTED_AT: iso_instant(booted_at),
+            ATTR_SYSTEM_BOOTED_AT_TIMESTAMP: (
+                booted_at.timestamp() if booted_at is not None else None
+            ),
+            ATTR_SYSTEM_FAN_SPEED_RPM: (
+                system_status.fan_speed_rpm if system_status is not None else None
             ),
             ATTR_SYSTEM_BOOT_COMPLETE: (
                 system_status.booting_complete if system_status is not None else None
@@ -319,7 +613,9 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
                 system_status.wan_ips if system_status is not None else None
             ),
             ATTR_SYSTEM_WAN_ROUTING: self._build_wan_routing_attribute(),
-            ATTR_SYSTEM_CURRENT_WAN_USAGE: self._build_current_wan_usage_attribute(),
+            ATTR_SYSTEM_CURRENT_WAN_USAGE: self._build_current_wan_usage_attribute(
+                tracker, plan_only_keys
+            ),
             ATTR_SYSTEM_HOSTS_TOTAL: self.host_manager.count_total_devices(),
             ATTR_SYSTEM_HOSTS_ONLINE: self.host_manager.count_online_devices(),
             ATTR_SYSTEM_HOSTS_OFFLINE: self.host_manager.count_offline_devices(),
@@ -356,44 +652,77 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
                 if system_status is not None
                 else None
             ),
-            ATTR_SYSTEM_PORTS: self._build_ports_attribute(),
+            ATTR_SYSTEM_PORTS: self._build_ports_attribute(tracker),
             ATTR_SYSTEM_BLUETOOTH_MAC: self._build_bluetooth_mac_attribute(),
             ATTR_SYSTEM_TIMEZONE: (
                 system_status.timezone_name if system_status is not None else None
             ),
+            **self._build_controller_attributes(tracker),
+            **self._build_system_settings_attributes(tracker),
+            ATTR_SYSTEM_NEW_HOSTS_24H: self._build_new_hosts_attribute(
+                tracker, NEW_HOSTS_24H_WINDOW_SECONDS
+            ),
+            ATTR_SYSTEM_NEW_HOSTS_7D: self._build_new_hosts_attribute(
+                tracker, NEW_HOSTS_7D_WINDOW_SECONDS
+            ),
         }
+        # Shed in D9 order: new-host labels, then the DoH server list, then
+        # Task 2/3 Gold extensions as a group, then WAN plan additions
+        # (pre-existing usage rows survive; plan-only rows drop cleanly),
+        # then the new Task 2/3, 6 and 7 additions as one atomic group
+        # (timestamp pairs never split). Original Gold rows and pre-existing
+        # WAN usage rows are never shed: a pre-existing payload that alone
+        # exceeds the budget keeps its contract and only loses additions,
+        # with the marker set.
+        return apply_budget(
+            attributes,
+            (
+                _shrink_detail_list(ATTR_SYSTEM_NEW_HOSTS_7D, "hosts"),
+                _shrink_detail_list(ATTR_SYSTEM_NEW_HOSTS_24H, "hosts"),
+                _shrink_detail_list(ATTR_SYSTEM_DOH_SERVERS),
+                drop_gold_port_extensions(ATTR_SYSTEM_PORTS),
+                _drop_wan_plan_additions(frozenset(plan_only_keys)),
+                suppress_keys(
+                    ATTR_SYSTEM_STP_ENABLED,
+                    ATTR_SYSTEM_STP_PROTOCOL,
+                    ATTR_SYSTEM_STORM_CONTROL,
+                    ATTR_SYSTEM_FLOW_CONTROL,
+                    ATTR_SYSTEM_LLDP_ENABLED,
+                    ATTR_SYSTEM_WIFI_AUTO_STEER,
+                    ATTR_SYSTEM_WIFI_AUTO_OPTIMIZE,
+                    ATTR_SYSTEM_WIFI_DFS_CHANNELS,
+                    ATTR_SYSTEM_FAN_SPEED_RPM,
+                    ATTR_SYSTEM_BOOTED_AT,
+                    ATTR_SYSTEM_BOOTED_AT_TIMESTAMP,
+                    ATTR_SYSTEM_DOH_SERVERS,
+                    ATTR_SYSTEM_DOH_KILL_SWITCH,
+                    ATTR_SYSTEM_SAFE_SEARCH,
+                    ATTR_SYSTEM_REMOTE_SUPPORT,
+                    ATTR_SYSTEM_RELEASE_TYPE,
+                    ATTR_SYSTEM_AUTO_UPGRADE,
+                    ATTR_SYSTEM_NEW_HOSTS_24H,
+                    ATTR_SYSTEM_NEW_HOSTS_7D,
+                ),
+            ),
+            marker_key=ATTR_DETAILS_TRUNCATED,
+            force_truncated=tracker.truncated,
+        )
 
-    def _build_ports_attribute(self) -> dict[str, dict[str, str | int | None]]:
-        """Return the physical port link/speed/MAC map from nicStates."""
-        raw_nic_states = (self.coordinator.last_init_payload or {}).get("nicStates")
-        if not isinstance(raw_nic_states, dict):
-            return {}
-
-        ports: dict[str, dict[str, str | int | None]] = {}
-        for port_name, raw_state in raw_nic_states.items():
-            if not isinstance(port_name, str) or not port_name:
-                continue
-            if not isinstance(raw_state, dict):
-                continue
-            carrier = raw_state.get("carrier")
-            speed = raw_state.get("speed")
-            ports[port_name] = {
-                "link": "up" if carrier == "1" else "down",
-                "speed_mbps": self._normalized_port_speed(speed),
-                "mac": raw_state.get("address"),
+    def _build_ports_attribute(
+        self, tracker: _TruncationTracker
+    ) -> dict[str, dict[str, str | int | None]]:
+        """Return the physical port state map with link and error counters."""
+        return {
+            port_name: {
+                "link": "up" if port.connected else "down",
+                "speed_mbps": port.speed_mbps,
+                "mac": port.mac,
+                "duplex": tracker.bind(port.duplex),
+                "link_drops": port.link_drops,
+                "errors": port.errors,
             }
-        return ports
-
-    @staticmethod
-    def _normalized_port_speed(value: object) -> int | None:
-        """Return a port speed in Mbps, or None when unknown/inactive.
-
-        The box reports this as a numeric string and uses ``-1`` for an
-        inactive port, so a non-positive reading means "no link" rather than
-        "zero speed".
-        """
-        parsed = normalized_int(value)
-        return parsed if parsed is not None and parsed > 0 else None
+            for port_name, port in self.integration_manager.get_system_ports().items()
+        }
 
     def _build_bluetooth_mac_attribute(self) -> str | None:
         """Return the box Bluetooth MAC from the init payload."""
@@ -401,6 +730,38 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
         if not isinstance(raw_bt_mac, str) or not raw_bt_mac.strip():
             return None
         return raw_bt_mac.strip()
+
+    def _build_controller_attributes(
+        self, tracker: _TruncationTracker
+    ) -> dict[str, bool | str | None]:
+        """Return controller-wide switch and Wi-Fi flags from globalSysConfig."""
+        controller = self.wireless_manager.get_global_sys_config()
+        return {
+            ATTR_SYSTEM_STP_ENABLED: (
+                controller.stp_enabled if controller is not None else None
+            ),
+            ATTR_SYSTEM_STP_PROTOCOL: tracker.bind(
+                controller.stp_protocol if controller is not None else None
+            ),
+            ATTR_SYSTEM_STORM_CONTROL: (
+                controller.storm_control if controller is not None else None
+            ),
+            ATTR_SYSTEM_FLOW_CONTROL: (
+                controller.flow_control if controller is not None else None
+            ),
+            ATTR_SYSTEM_LLDP_ENABLED: (
+                controller.lldp_enabled if controller is not None else None
+            ),
+            ATTR_SYSTEM_WIFI_AUTO_STEER: (
+                controller.wifi_auto_steer if controller is not None else None
+            ),
+            ATTR_SYSTEM_WIFI_AUTO_OPTIMIZE: (
+                controller.wifi_auto_optimize if controller is not None else None
+            ),
+            ATTR_SYSTEM_WIFI_DFS_CHANNELS: (
+                controller.wifi_dfs_channels if controller is not None else None
+            ),
+        }
 
     def _build_wan_routing_attribute(self) -> dict[str, object] | None:
         """Return how the box distributes traffic across its WANs.
@@ -431,16 +792,70 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
         return interface_name
 
     def _build_current_wan_usage_attribute(
-        self,
-    ) -> dict[str, dict[str, int | None]]:
-        """Return the current WAN usage summary keyed by WAN name."""
-        usage_by_wan_name: dict[str, dict[str, int | None]] = {}
+        self, tracker: _TruncationTracker, plan_only_keys: set[str]
+    ) -> dict[str, dict[str, int | float | dict[str, int | float | None] | None]]:
+        """Return the current WAN usage summary keyed by WAN name.
+
+        Usage rows allocate labels first; data-plan rows join by UUID and
+        take a plan-only row (null usage fields) without overwriting a label
+        an existing usage row already claimed. Plan-only labels bind to the
+        display-text limit and overlong or colliding identifiers skip with
+        the truncation marker; their keys land in ``plan_only_keys`` so the
+        D9 budget step can remove the rows instead of leaving phantoms.
+        """
+        usage_by_wan_name: dict[
+            str, dict[str, int | float | dict[str, int | float | None] | None]
+        ] = {}
+        usage_label_by_uuid: dict[str, str] = {}
 
         for usage_summary in self.integration_manager.get_current_wan_usage_summaries():
             wan_name = self._resolve_wan_usage_name(usage_summary, usage_by_wan_name)
             usage_by_wan_name[wan_name] = {
                 "download_bytes": usage_summary.download_bytes,
                 "upload_bytes": usage_summary.upload_bytes,
+                "total_bytes": _total_wan_bytes(
+                    usage_summary.download_bytes, usage_summary.upload_bytes
+                ),
+            }
+            usage_label_by_uuid[usage_summary.wan_uuid] = wan_name
+
+        for plan in self.integration_manager.get_wan_data_plans():
+            plan_label = usage_label_by_uuid.get(plan.wan_uuid)
+            if plan_label is None:
+                if plan.wan_name is not None and plan.wan_name != plan.wan_uuid:
+                    bounded_name = tracker.bind(plan.wan_name)
+                    if (
+                        bounded_name is not None
+                        and bounded_name not in usage_by_wan_name
+                    ):
+                        plan_label = bounded_name
+                    else:
+                        plan_label = plan.wan_uuid
+                else:
+                    # No inventory name: the UUID is the identifier, so it
+                    # is length-checked raw rather than truncated.
+                    plan_label = plan.wan_uuid
+                if (
+                    len(plan_label.encode("utf-8")) > DISPLAY_TEXT_BOUND_BYTES
+                    or plan_label in usage_by_wan_name
+                ):
+                    tracker.skip()
+                    continue
+                plan_only_keys.add(plan_label)
+                usage_by_wan_name[plan_label] = {
+                    "download_bytes": None,
+                    "upload_bytes": None,
+                    "total_bytes": None,
+                }
+            record = usage_by_wan_name[plan_label]
+            record["data_plan"] = {
+                "total_bytes": plan.total_bytes,
+                "reset_day": plan.reset_day,
+                "used_percent": _used_wan_percent(
+                    record.get("download_bytes"),
+                    record.get("upload_bytes"),
+                    plan.total_bytes,
+                ),
             }
 
         return usage_by_wan_name
@@ -448,13 +863,74 @@ class FirewallaSystemStatusBinarySensor(FirewallaEntity, BinarySensorEntity):
     @staticmethod
     def _resolve_wan_usage_name(
         usage_summary: FirewallaWanUsageSummary,
-        usage_by_wan_name: dict[str, dict[str, int | None]],
+        usage_by_wan_name: dict[
+            str, dict[str, int | float | dict[str, int | float | None] | None]
+        ],
     ) -> str:
         """Return a stable WAN usage key without clobbering duplicates."""
         wan_name = usage_summary.wan_name or usage_summary.wan_uuid
         if wan_name not in usage_by_wan_name:
             return wan_name
         return usage_summary.wan_uuid
+
+    @staticmethod
+    def _build_safe_search_attribute(
+        tracker: _TruncationTracker, safe_search: dict[str, bool] | None
+    ) -> dict[str, bool] | None:
+        """Return per-engine safe-search flags with bounded engine names."""
+        if safe_search is None:
+            return None
+        bounded: dict[str, bool] = {}
+        for engine, enabled in safe_search.items():
+            if len(engine.encode("utf-8")) > DISPLAY_TEXT_BOUND_BYTES:
+                tracker.skip()
+                continue
+            bounded_engine = tracker.bind(engine)
+            if bounded_engine is None or bounded_engine in bounded:
+                tracker.skip()
+                continue
+            bounded[bounded_engine] = enabled
+        return bounded
+
+    def _build_new_hosts_attribute(
+        self, tracker: _TruncationTracker, window_seconds: int
+    ) -> dict[str, object] | None:
+        """Return the new-host window summary, or ``None`` when unknown.
+
+        The label list caps at twenty while ``count`` stays full, so a
+        capped window marks the truncation signal.
+        """
+        result = self.host_manager.new_hosts_in_window(window_seconds)
+        if result is None:
+            return None
+        count, labels = result
+        if count > len(labels):
+            tracker.skip()
+        return {
+            "count": count,
+            "window_seconds": window_seconds,
+            "hosts": [tracker.bind(label) for label in labels],
+        }
+
+    def _build_system_settings_attributes(
+        self, tracker: _TruncationTracker
+    ) -> dict[str, object]:
+        """Return box-wide settings published on System Status."""
+        settings = self.integration_manager.get_system_settings()
+        return {
+            ATTR_SYSTEM_DOH_SERVERS: (
+                [tracker.bind(server) for server in settings.doh_servers]
+                if settings.doh_servers is not None
+                else None
+            ),
+            ATTR_SYSTEM_DOH_KILL_SWITCH: settings.doh_kill_switch,
+            ATTR_SYSTEM_SAFE_SEARCH: self._build_safe_search_attribute(
+                tracker, settings.safe_search
+            ),
+            ATTR_SYSTEM_REMOTE_SUPPORT: settings.remote_support,
+            ATTR_SYSTEM_RELEASE_TYPE: tracker.bind(settings.release_type),
+            ATTR_SYSTEM_AUTO_UPGRADE: settings.auto_upgrade,
+        }
 
     @staticmethod
     def _format_uptime(uptime_seconds: int | None) -> str | None:
@@ -512,10 +988,14 @@ class _FirewallaAccessPointBinarySensor(FirewallaEntity, BinarySensorEntity):
 
 
 class FirewallaAccessPointStatusBinarySensor(_FirewallaAccessPointBinarySensor):
-    """Expose one AP7 access-point system-status binary sensor surface."""
+    """Expose one AP7 access-point system-status binary sensor surface.
+
+    The anchor shares its unique ID with Switch Status: when the asset
+    later resolves to a switch, this entity morphs to the switch
+    presentation instead of a duplicate anchor being added.
+    """
 
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
-    _attr_translation_key = TRANS_KEY_ENTITY_BINARY_SENSOR_AP_STATUS
 
     def __init__(self, entry: FirewallaConfigEntry, asset_id: str) -> None:
         """Initialize one access-point status binary sensor."""
@@ -524,6 +1004,55 @@ class FirewallaAccessPointStatusBinarySensor(_FirewallaAccessPointBinarySensor):
             object_id=f"ap_{asset_id}_system_status",
             suffix=ENTITY_SUFFIX_BINARY_SENSOR,
         )
+
+    @property
+    def translation_key(self) -> str | None:
+        """Return the switch key once the asset resolves to a switch."""
+        if self.wireless_manager.is_switch(self._asset_id):
+            return TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_STATUS
+        return TRANS_KEY_ENTITY_BINARY_SENSOR_AP_STATUS
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Sync the registry presentation once the asset resolves to a switch."""
+        self._async_sync_switch_registry_presentation()
+        super()._handle_coordinator_update()
+
+    @callback
+    def _async_sync_switch_registry_presentation(self) -> None:
+        """Update the registry name records after a late AP-to-switch morph.
+
+        The entity attributes and translation key already follow the live
+        classification; without this the registry row keeps the AP
+        presentation and the friendly name never refreshes. The unique ID,
+        entity ID and any user-assigned name are left untouched, and the
+        update is skipped once the registry already shows the switch key.
+        """
+        if not self.wireless_manager.is_switch(self._asset_id):
+            return
+        entry = self.registry_entry
+        if entry is None or self.entity_id is None:
+            return
+        if entry.translation_key == TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_STATUS:
+            return
+        # Expire the cached entity name and its translation key so both
+        # re-resolve through the switch translation key, exactly as
+        # registration does.
+        self.__dict__.pop("name", None)
+        self.__dict__.pop("_name_translation_key", None)
+        resolved_name = self.name
+        registry = er.async_get(self.hass)
+        if isinstance(resolved_name, str) and resolved_name:
+            registry.async_update_entity(
+                self.entity_id,
+                translation_key=TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_STATUS,
+                original_name=resolved_name,
+            )
+        else:
+            registry.async_update_entity(
+                self.entity_id,
+                translation_key=TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_STATUS,
+            )
 
     @property
     def _ap_status(self) -> FirewallaAccessPointStatus | None:
@@ -537,10 +1066,23 @@ class FirewallaAccessPointStatusBinarySensor(_FirewallaAccessPointBinarySensor):
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
-        """Return stable access-point status and live telemetry attributes."""
+        """Return stable access-point status and live telemetry attributes.
+
+        When the asset resolves to a switch, publish the full Switch Status
+        presentation on this same anchor instead.
+        """
+        if self.wireless_manager.is_switch(self._asset_id):
+            return _build_switch_status_attributes(self, self._asset_id)
         ap_status = self._ap_status
         ap_live = self._ap_live
-        return {
+        last_firmware_update = (
+            ap_live.last_firmware_update if ap_live is not None else None
+        )
+        last_config_applied = (
+            ap_live.last_config_applied if ap_live is not None else None
+        )
+        tracker = _TruncationTracker()
+        attributes: dict[str, object] = {
             **self.build_state_attributes(TRANS_KEY_PURPOSE_AP_STATUS),
             ATTR_AP_NAME: (ap_status.name if ap_status is not None else None),
             ATTR_AP_MODEL: (ap_status.model if ap_status is not None else None),
@@ -648,7 +1190,354 @@ class FirewallaAccessPointStatusBinarySensor(_FirewallaAccessPointBinarySensor):
                 if ap_status is not None and ap_status.upstream_tx_rate is not None
                 else None
             ),
+            ATTR_AP_UPLINK_MAC: (ap_live.uplink_mac if ap_live is not None else None),
+            ATTR_AP_ACTIVE_CONNECTIONS: (
+                ap_live.ecm_conn_count if ap_live is not None else None
+            ),
+            ATTR_AP_LOAD_1M: (ap_live.load_1m if ap_live is not None else None),
+            ATTR_AP_LOAD_5M: (ap_live.load_5m if ap_live is not None else None),
+            ATTR_AP_LOAD_15M: (ap_live.load_15m if ap_live is not None else None),
+            ATTR_AP_FREE_STORAGE_PERCENT: (
+                ap_live.free_storage_percent if ap_live is not None else None
+            ),
+            ATTR_AP_PORTS: self._build_ap_ports_attribute(ap_live, tracker),
+            ATTR_AP_LAST_FIRMWARE_UPDATE_AT: iso_instant(last_firmware_update),
+            ATTR_AP_LAST_FIRMWARE_UPDATE_AT_TIMESTAMP: (
+                last_firmware_update.timestamp()
+                if last_firmware_update is not None
+                else None
+            ),
+            ATTR_AP_LAST_CONFIG_APPLIED_AT: iso_instant(last_config_applied),
+            ATTR_AP_LAST_CONFIG_APPLIED_AT_TIMESTAMP: (
+                last_config_applied.timestamp()
+                if last_config_applied is not None
+                else None
+            ),
         }
+        # Shed the new Task 3 port records first; if the pre-existing AP
+        # attributes alone still exceed the budget, suppress the new additions
+        # as one atomic group so the original contract stays intact.
+        return apply_budget(
+            attributes,
+            (
+                drop_trailing_records(ATTR_AP_PORTS),
+                suppress_keys(
+                    ATTR_AP_UPLINK_MAC,
+                    ATTR_AP_ACTIVE_CONNECTIONS,
+                    ATTR_AP_LOAD_1M,
+                    ATTR_AP_LOAD_5M,
+                    ATTR_AP_LOAD_15M,
+                    ATTR_AP_FREE_STORAGE_PERCENT,
+                    ATTR_AP_LAST_FIRMWARE_UPDATE_AT,
+                    ATTR_AP_LAST_FIRMWARE_UPDATE_AT_TIMESTAMP,
+                    ATTR_AP_LAST_CONFIG_APPLIED_AT,
+                    ATTR_AP_LAST_CONFIG_APPLIED_AT_TIMESTAMP,
+                    ATTR_AP_PORTS,
+                ),
+            ),
+            marker_key=ATTR_DETAILS_TRUNCATED,
+            force_truncated=tracker.truncated,
+        )
+
+    @staticmethod
+    def _build_ap_ports_attribute(
+        ap_live: FirewallaAccessPointLive | None,
+        tracker: _TruncationTracker,
+    ) -> dict[str, dict[str, str | int | None]]:
+        """Return the AP Ethernet port link/speed/counter map from eths.
+
+        Overlong interface identifiers are skipped rather than shortened;
+        unknown links stay null.
+        """
+        if ap_live is None:
+            return {}
+        ports: dict[str, dict[str, str | int | None]] = {}
+        for port_name, port in sorted(ap_live.ports.items()):
+            if len(port_name.encode("utf-8")) > DISPLAY_TEXT_BOUND_BYTES:
+                tracker.skip()
+                continue
+            if port.connected is None:
+                link: str | None = None
+            else:
+                link = "up" if port.connected else "down"
+            ports[port_name] = {
+                "link": link,
+                "link_state": tracker.bind(port.link_state),
+                "speed_mbps": port.link_speed_mbps,
+                "transmitted_bytes": port.tx_bytes,
+                "received_bytes": port.rx_bytes,
+            }
+        return ports
+
+
+def _switch_port_sort_key(name: str) -> tuple[int, int, str]:
+    """Order merged switch port keys numerically for digits, lexically else.
+
+    Mirrors the shedding order in ``helpers.attribute_budget`` so the
+    published map and a shed prefix agree on which records are last.
+    """
+    try:
+        return (0, int(name), name)
+    except ValueError:
+        return (1, 0, name)
+
+
+def _build_switch_uplink_attributes(
+    uplink: FirewallaSwitchUplink | None, tracker: _TruncationTracker
+) -> dict[str, object]:
+    """Return the conditional uplink attributes, omitting absent fields."""
+    if uplink is None:
+        return {}
+    uplink_port = uplink.uplink_port
+    if isinstance(uplink_port, str):
+        uplink_port = tracker.bind(uplink_port)
+    upstream_port = uplink.upstream_port
+    if isinstance(upstream_port, str):
+        upstream_port = tracker.bind(upstream_port)
+    attributes: dict[str, object] = {}
+    if uplink_port is not None:
+        attributes[ATTR_SWITCH_UPLINK_PORT] = uplink_port
+    if uplink.upstream_type is not None:
+        attributes[ATTR_SWITCH_UPSTREAM_TYPE] = tracker.bind(uplink.upstream_type)
+    if uplink.upstream_mac is not None:
+        attributes[ATTR_SWITCH_UPSTREAM_MAC] = uplink.upstream_mac
+    if uplink.upstream_name is not None:
+        attributes[ATTR_SWITCH_UPSTREAM_NAME] = tracker.bind(uplink.upstream_name)
+    if upstream_port is not None:
+        attributes[ATTR_SWITCH_UPSTREAM_PORT] = upstream_port
+    return attributes
+
+
+def _build_switch_ports_attribute(
+    network_names: Mapping[str, str],
+    switch: FirewallaAccessPoint | None,
+    live: FirewallaSwitchLive | None,
+    tracker: _TruncationTracker,
+) -> dict[str, dict[str, str | int | list[int] | None]]:
+    """Return the merged switch port map keyed by port.
+
+    Configured and live keys union into one record per port: configured
+    records carry the VLAN fields with unknown link and speed, live-only
+    records omit the VLAN fields, and a down live link forces the speed
+    to null. Overlong port keys are skipped rather than shortened.
+    """
+    configured: dict[str, FirewallaSwitchPortSetting] = {}
+    if switch is not None:
+        for port_setting in switch.port_settings:
+            configured[str(port_setting.port)] = port_setting
+        if switch.ports_truncated:
+            tracker.skip()
+    live_ports: dict[str, FirewallaSwitchPortLive] = {}
+    if live is not None:
+        live_ports = live.ports
+        if live.ports_truncated:
+            tracker.skip()
+    if not configured and not live_ports:
+        return {}
+    ports: dict[str, dict[str, str | int | list[int] | None]] = {}
+    for port_key in sorted(
+        set(configured) | set(live_ports), key=_switch_port_sort_key
+    ):
+        if len(port_key.encode("utf-8")) > DISPLAY_TEXT_BOUND_BYTES:
+            tracker.skip()
+            continue
+        setting = configured.get(port_key)
+        live_port = live_ports.get(port_key)
+        if live_port is None:
+            network_name = (
+                network_names.get(setting.lan_uid)
+                if setting is not None and setting.lan_uid is not None
+                else None
+            )
+            ports[port_key] = {
+                "link": None,
+                "speed_mbps": None,
+                "pvid": setting.pvid if setting is not None else None,
+                "untagged": list(setting.untagged) if setting is not None else [],
+                "tagged": list(setting.tagged) if setting is not None else [],
+                "network": tracker.bind(network_name),
+            }
+            continue
+        if live_port.link_up is None:
+            link: str | None = None
+        else:
+            link = "up" if live_port.link_up else "down"
+        record: dict[str, str | int | list[int] | None] = {
+            "link": link,
+            "speed_mbps": (
+                live_port.link_speed_mbps if live_port.link_up is not False else None
+            ),
+        }
+        if setting is not None:
+            network_name = (
+                network_names.get(setting.lan_uid)
+                if setting.lan_uid is not None
+                else None
+            )
+            record["pvid"] = setting.pvid
+            record["untagged"] = list(setting.untagged)
+            record["tagged"] = list(setting.tagged)
+            record["network"] = tracker.bind(network_name)
+        ports[port_key] = record
+    return ports
+
+
+def _build_switch_status_attributes(
+    entity: FirewallaEntity, asset_id: str
+) -> dict[str, object]:
+    """Return switch configuration merged with live telemetry attributes."""
+    switch = entity.wireless_manager.get_access_point(asset_id)
+    live = entity.wireless_manager.get_switch_live(asset_id)
+    uplink = entity.wireless_manager.get_switch_uplink(asset_id)
+    tracker = _TruncationTracker()
+    attributes: dict[str, object] = {
+        **entity.build_state_attributes(TRANS_KEY_PURPOSE_SWITCH_STATUS),
+        ATTR_SWITCH_NAME: tracker.bind(switch.name if switch is not None else None),
+        ATTR_SWITCH_MODEL: tracker.bind(switch.model if switch is not None else None),
+        ATTR_SWITCH_FIRMWARE_VERSION: tracker.bind(
+            switch.firmware_version if switch is not None else None
+        ),
+        ATTR_SWITCH_IP_ADDRESS: (switch.ip_address if switch is not None else None),
+        ATTR_SWITCH_CPU_USAGE_PERCENT: (live.cpu_percent if live is not None else None),
+        ATTR_SWITCH_FREE_MEMORY_PERCENT: (
+            live.free_memory_percent if live is not None else None
+        ),
+        ATTR_SWITCH_UPTIME_SECONDS: (live.uptime_seconds if live is not None else None),
+        ATTR_SWITCH_AGENT_VERSION: tracker.bind(
+            live.agent_version if live is not None else None
+        ),
+        ATTR_SWITCH_LIVE_FIRMWARE_VERSION: tracker.bind(
+            live.firmware_version if live is not None else None
+        ),
+        ATTR_SWITCH_POE_BUDGET_UTIL: (
+            live.poe_budget_raw if live is not None else None
+        ),
+        **_build_switch_uplink_attributes(uplink, tracker),
+        ATTR_SWITCH_PORTS: _build_switch_ports_attribute(
+            entity.integration_manager.get_network_names_by_uuid(),
+            switch,
+            live,
+            tracker,
+        ),
+    }
+    # Optional settings lists shed first, then trailing new port records;
+    # if the budget still does not fit, the new live, uplink and scalar
+    # fields suppress as one atomic group so the purpose and integration
+    # markers stay intact. Original configured rows are never shed.
+    return apply_budget(
+        attributes,
+        (
+            cap_vlan_lists(ATTR_SWITCH_PORTS),
+            drop_trailing_records(ATTR_SWITCH_PORTS),
+            suppress_keys(
+                ATTR_SWITCH_NAME,
+                ATTR_SWITCH_MODEL,
+                ATTR_SWITCH_FIRMWARE_VERSION,
+                ATTR_SWITCH_IP_ADDRESS,
+                ATTR_SWITCH_CPU_USAGE_PERCENT,
+                ATTR_SWITCH_FREE_MEMORY_PERCENT,
+                ATTR_SWITCH_UPTIME_SECONDS,
+                ATTR_SWITCH_AGENT_VERSION,
+                ATTR_SWITCH_LIVE_FIRMWARE_VERSION,
+                ATTR_SWITCH_POE_BUDGET_UTIL,
+                ATTR_SWITCH_UPLINK_PORT,
+                ATTR_SWITCH_UPSTREAM_TYPE,
+                ATTR_SWITCH_UPSTREAM_MAC,
+                ATTR_SWITCH_UPSTREAM_NAME,
+                ATTR_SWITCH_UPSTREAM_PORT,
+                ATTR_SWITCH_PORTS,
+            ),
+        ),
+        marker_key=ATTR_DETAILS_TRUNCATED,
+        force_truncated=tracker.truncated,
+    )
+
+
+class _FirewallaSwitchBinarySensor(_FirewallaAccessPointBinarySensor):
+    """Shared base for Firewalla switch binary sensors."""
+
+    @property
+    def _switch(self) -> FirewallaAccessPoint | None:
+        """Return the current configured switch view for this sensor."""
+        return self.wireless_manager.get_access_point(self._asset_id)
+
+    @property
+    def _switch_live(self) -> FirewallaSwitchLive | None:
+        """Return the current live switch view for this sensor."""
+        return self.wireless_manager.get_switch_live(self._asset_id)
+
+
+class FirewallaSwitchStatusBinarySensor(_FirewallaSwitchBinarySensor):
+    """Expose one Firewalla switch status binary sensor surface.
+
+    Reuses the existing entry-scoped ``ap_<asset_id>_system_status`` unique
+    ID: only the translated name, purpose and switch attributes change, so
+    user entity IDs, names and area assignments survive the relabel.
+    """
+
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_translation_key = TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_STATUS
+
+    def __init__(self, entry: FirewallaConfigEntry, asset_id: str) -> None:
+        """Initialize one switch status binary sensor."""
+        super().__init__(entry, asset_id)
+        self._attr_unique_id = self.integration_manager.build_entity_unique_id(
+            object_id=f"ap_{asset_id}_system_status",
+            suffix=ENTITY_SUFFIX_BINARY_SENSOR,
+        )
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return whether switch configuration data is currently available."""
+        return self._switch is not None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        """Return switch configuration merged with live telemetry attributes."""
+        return _build_switch_status_attributes(self, self._asset_id)
+
+
+class FirewallaSwitchHealthBinarySensor(_FirewallaSwitchBinarySensor):
+    """Expose one Firewalla switch health problem binary sensor."""
+
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_translation_key = TRANS_KEY_ENTITY_BINARY_SENSOR_SWITCH_HEALTH
+
+    def __init__(self, entry: FirewallaConfigEntry, asset_id: str) -> None:
+        """Initialize one switch health binary sensor."""
+        super().__init__(entry, asset_id)
+        self._attr_unique_id = self.integration_manager.build_entity_unique_id(
+            object_id=f"switch_{asset_id}_health",
+            suffix=ENTITY_SUFFIX_BINARY_SENSOR,
+        )
+
+    @property
+    def available(self) -> bool:
+        """Return whether the switch and its live health data are present."""
+        return super().available and self._switch_live is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return True when the switch reports any health state other than Healthy."""
+        live = self._switch_live
+        if live is None or live.healthy is None:
+            return None
+        return live.healthy != "Healthy"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        """Return the bounded raw switch health state."""
+        live = self._switch_live
+        tracker = _TruncationTracker()
+        attributes: dict[str, object] = {
+            **self.build_state_attributes(TRANS_KEY_PURPOSE_SWITCH_HEALTH),
+            ATTR_SWITCH_HEALTH: tracker.bind(
+                live.healthy if live is not None else None
+            ),
+        }
+        if tracker.truncated:
+            attributes[ATTR_DETAILS_TRUNCATED] = True
+        return attributes
 
 
 class FirewallaAccessPointHealthBinarySensor(_FirewallaAccessPointBinarySensor):
@@ -887,7 +1776,9 @@ class FirewallaAlarmActiveBinarySensor(FirewallaEntity, BinarySensorEntity):
             key=lambda alarm: alarm.fired_at or 0,
             default=None,
         )
-        return {
+        tracker = _TruncationTracker()
+        last_scan_at = self.integration_manager.get_last_weak_password_scan_at()
+        attributes: dict[str, object] = {
             **self.build_state_attributes(TRANS_KEY_PURPOSE_ALARM_ACTIVITY),
             ATTR_ALARM_ACTIVE_COUNT: self.alarm_manager.active_count,
             ATTR_ALARM_ARCHIVED_COUNT: self.alarm_manager.archived_count,
@@ -906,6 +1797,149 @@ class FirewallaAlarmActiveBinarySensor(FirewallaEntity, BinarySensorEntity):
                 latest_alarm.fired_at if latest_alarm else None
             ),
             ATTR_ALARM_ID: latest_alarm.alarm_id if latest_alarm else None,
+            ATTR_ALARM_WEAK_PASSWORDS: self._build_weak_passwords_attribute(tracker),
+            ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT: iso_instant(last_scan_at),
+            ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT_TIMESTAMP: last_scan_at,
+            ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY: (
+                self._build_blocked_destinations_attribute(tracker)
+            ),
+            ATTR_ALARM_BLOCKED_INBOUND_TODAY: self._build_blocked_inbound_attribute(
+                tracker
+            ),
+            ATTR_ALARM_UPNP_MAPPINGS: self._build_upnp_mappings_attribute(tracker),
+        }
+        # Shed in D9 order: trailing UPnP details, host labels, then
+        # category and region details. The pre-existing alarm counts and
+        # newest-alarm metadata are never shed; new summaries suppress as
+        # one atomic group (timestamp pairs never split) only when details
+        # alone cannot bring the dictionary under budget.
+        return apply_budget(
+            attributes,
+            (
+                _shrink_detail_list(ATTR_ALARM_UPNP_MAPPINGS, "mappings"),
+                _shrink_detail_list(ATTR_ALARM_WEAK_PASSWORDS, "weak_hosts"),
+                _shrink_detail_list(
+                    ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY, "by_category"
+                ),
+                _shrink_detail_list(ATTR_ALARM_BLOCKED_INBOUND_TODAY, "top_regions"),
+                suppress_keys(
+                    ATTR_ALARM_WEAK_PASSWORDS,
+                    ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT,
+                    ATTR_ALARM_LAST_WEAK_PASSWORD_SCAN_AT_TIMESTAMP,
+                    ATTR_ALARM_BLOCKED_DESTINATIONS_TODAY,
+                    ATTR_ALARM_BLOCKED_INBOUND_TODAY,
+                    ATTR_ALARM_UPNP_MAPPINGS,
+                ),
+            ),
+            marker_key=ATTR_DETAILS_TRUNCATED,
+            force_truncated=tracker.truncated,
+        )
+
+    def _build_weak_passwords_attribute(
+        self, tracker: _TruncationTracker
+    ) -> dict[str, object] | None:
+        """Return the bounded weak-password summary, or ``None`` when unknown."""
+        summary = self.integration_manager.get_weak_password_summary()
+        if summary is None:
+            return None
+        weak_hosts, capped = cap_list(
+            [tracker.bind(label) for label in summary.weak_hosts],
+            20,
+        )
+        if capped:
+            tracker.skip()
+        return {
+            "count": summary.count,
+            "hosts_scanned": summary.hosts_scanned,
+            "weak_hosts": weak_hosts,
+        }
+
+    def _build_blocked_destinations_attribute(
+        self, tracker: _TruncationTracker
+    ) -> dict[str, object] | None:
+        """Return the bounded blocked-destination summary, or ``None``."""
+        summary = self.integration_manager.get_blocked_destinations_summary()
+        if summary is None:
+            return None
+        ordered = sorted(
+            summary.by_category.items(),
+            key=lambda item: (
+                item[1].destinations is None,
+                -(item[1].destinations or 0),
+                item[0],
+            ),
+        )
+        if len(ordered) > 20:
+            tracker.skip()
+        by_category: dict[str, dict[str, int | None]] = {}
+        for category, detail in ordered[:20]:
+            if len(category.encode("utf-8")) > DISPLAY_TEXT_BOUND_BYTES:
+                # Identity keys are never truncated into a colliding prefix:
+                # a skipped key keeps the totals and the shorter keys intact.
+                tracker.skip()
+                continue
+            bounded_category = tracker.bind(category)
+            if bounded_category is None or bounded_category in by_category:
+                tracker.skip()
+                continue
+            by_category[bounded_category] = {
+                "destinations": detail.destinations,
+                "host_count": detail.host_count,
+            }
+        return {
+            "count": summary.count,
+            "host_count": summary.host_count,
+            "by_category": by_category,
+            "window_start": iso_instant(summary.window_start),
+            "window_start_timestamp": summary.window_start,
+        }
+
+    def _build_blocked_inbound_attribute(
+        self, tracker: _TruncationTracker
+    ) -> dict[str, object] | None:
+        """Return the bounded blocked-inbound summary, or ``None``."""
+        summary = self.integration_manager.get_blocked_inbound_summary()
+        if summary is None:
+            return None
+        regions = summary.top_regions
+        if len(regions) > 5:
+            tracker.skip()
+        return {
+            "count": summary.count,
+            "region_count": summary.region_count,
+            "top_regions": [
+                {"region": tracker.bind(region.region), "count": region.count}
+                for region in regions[:5]
+            ],
+            "window_start": iso_instant(summary.window_start),
+            "window_start_timestamp": summary.window_start,
+        }
+
+    def _build_upnp_mappings_attribute(
+        self, tracker: _TruncationTracker
+    ) -> dict[str, object] | None:
+        """Return the bounded UPnP mapping summary, or ``None``."""
+        summary = self.integration_manager.get_upnp_summary()
+        if summary is None:
+            return None
+        mappings, capped = cap_list(
+            [
+                {
+                    "protocol": tracker.bind(mapping.protocol),
+                    "public_port": mapping.public_port,
+                    "private_ip": tracker.bind(mapping.private_ip),
+                    "private_port": mapping.private_port,
+                    "description": tracker.bind(mapping.description),
+                }
+                for mapping in summary.mappings
+            ],
+            20,
+        )
+        if capped:
+            tracker.skip()
+        return {
+            "count": summary.count,
+            "mappings": mappings,
         }
 
 

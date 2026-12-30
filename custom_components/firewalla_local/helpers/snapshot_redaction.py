@@ -46,6 +46,11 @@ _IDENTIFYING_KEYS: Final = frozenset(
         "device_id",
         "device_ip",
         "device_name",
+        # Selected DoH endpoints name the household's resolvers. No scalar
+        # pattern catches a public resolver domain, so they are masked by key
+        # in both snake_case and camelCase forms.
+        "doh_servers",
+        "dohservers",
         # A rule hit's `destination` is the same class of value as the `target`
         # it matched: a domain, or an address. Measured on a live rule hit, it
         # repeats the domain the rule names.
@@ -53,6 +58,10 @@ _IDENTIFYING_KEYS: Final = frozenset(
         "dns_domain",
         "dns_fqdn",
         "dns_hostname",
+        # Host-discovery timestamps fingerprint when each device was first seen.
+        # Numeric, so only a key set catches them; kept in both forms.
+        "first_found",
+        "firstfound",
         "group_name",
         "host",
         "host_id",
@@ -75,6 +84,8 @@ _IDENTIFYING_KEYS: Final = frozenset(
         "remote_latitude",
         "remote_longitude",
         "serial_number",
+        "selected_servers",
+        "selectedservers",
         "server_host",
         "server_id",
         "server_location",
